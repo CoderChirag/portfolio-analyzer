@@ -12,6 +12,7 @@ type Instrument interface {
 type ImportRepo interface {
 	Create(ctx context.Context, imp *domain.Import) error
 	GetStatus(ctx context.Context, p *domain.IDAndUserID) (*domain.ImportIDUserAndStatus, error)
+	GetByUserAndFileSHA256(ctx context.Context, userID domain.ID, fileSHA256 []byte) (*domain.ImportIDUserAndStatus, error)
 }
 
 type ImportFileRepo interface {

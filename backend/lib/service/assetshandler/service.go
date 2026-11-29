@@ -1,8 +1,10 @@
 package assetshandler
 
 import (
+	"coderchirag/folio-tracker/lib/apperr"
 	"coderchirag/folio-tracker/lib/domain"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -63,17 +65,28 @@ func (s *Service) Import(ctx context.Context, p *domain.ImportParams, contentTyp
 
 	if err := s.transactor.WithinTx(ctx, func(ctx context.Context, r *TxRepos) error {
 		if err := r.Imports.Create(ctx, imp); err != nil {
-			return fmt.Errorf("%s.%s: import create: %w", logPrefix, importLogPrefix, err)
+			return fmt.Errorf("import create: %w", err)
 		}
 		if err := r.ImportFiles.Create(ctx, imp, impFile); err != nil {
-			return fmt.Errorf("%s.%s: import_file create: %w", logPrefix, importLogPrefix, err)
+			return fmt.Errorf("import_file create: %w", err)
 		}
 		if err := r.Jobs.Create(ctx, job); err != nil {
 			// Unwapping error to make every error a 500 here
-			return fmt.Errorf("%s.%s: job create: %s", logPrefix, importLogPrefix, err.Error())
+			return fmt.Errorf("job create: %s", err.Error())
 		}
 		return nil
 	}, fmt.Sprintf("%s_%s", p.Kind.String(), p.UserID)); err != nil {
+		var dup *apperr.DuplicateError
+		if errors.As(err, &dup) {
+			dupImp, e := s.repos.Imports.GetByUserAndFileSHA256(ctx, imp.UserID, imp.FileSHA256)
+			if e != nil {
+				return nil, fmt.Errorf("%s.%s: WithinTx: %w", logPrefix, importLogPrefix, err)
+			}
+			dup.Data = map[string]string{
+				"importId": dupImp.ID.String(),
+			}
+			return nil, fmt.Errorf("%s.%s: WithinTx: %w", logPrefix, importLogPrefix, err)
+		}
 		return nil, fmt.Errorf("%s.%s: WithinTx: %w", logPrefix, importLogPrefix, err)
 	}
 

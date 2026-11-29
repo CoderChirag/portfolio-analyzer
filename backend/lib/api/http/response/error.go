@@ -20,6 +20,7 @@ var (
 type fieldError struct {
 	Field string `json:"field"`
 	Msg   string `json:"msg"`
+	Data  any    `json:"data,omitempty"`
 }
 
 type errorBody struct {
@@ -72,7 +73,9 @@ func classify(err error) (int, *errorBody) {
 	case errors.As(err, &dup):
 		b := &errorBody{Code: "DUPLICATE", Msg: "already exists"}
 		if dup.Reason != nil {
-			b.Fields = []fieldError{{Field: dup.Field, Msg: dup.Reason.Error()}}
+			b.Fields = []fieldError{
+				{Field: dup.Field, Msg: dup.Reason.Error(), Data: dup.Data},
+			}
 		}
 		return http.StatusConflict, b
 	case errors.Is(err, apperr.ErrConflict):

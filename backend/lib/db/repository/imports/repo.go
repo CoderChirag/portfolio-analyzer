@@ -14,11 +14,12 @@ import (
 )
 
 const (
-	logPrefix             = "repo:Import"
-	createLogPrefix       = "Create"
-	getStatusLogPrefix    = "GetStatus"
-	execContextLogPrefix  = "ExecContext"
-	queryContextLogPrefix = "QueryContext"
+	logPrefix                       = "repo:Import"
+	createLogPrefix                 = "Create"
+	getStatusLogPrefix              = "GetStatus"
+	getByUserAndFileSHA256LogPrefix = "GetByUserAndFileSHA256"
+	execContextLogPrefix            = "ExecContext"
+	queryContextLogPrefix           = "QueryContext"
 )
 
 var importUniqueKeys = map[string]dberr.UniqueKeyField{
@@ -85,4 +86,26 @@ func (r *Import) GetStatus(ctx context.Context, p *domain.IDAndUserID) (*domain.
 	}
 
 	return toIDUserAndStatusDomain(&out), nil
+}
+
+func (r *Import) GetByUserAndFileSHA256(ctx context.Context, userID domain.ID, fileSHA256 []byte) (*domain.ImportIDUserAndStatus, error) {
+	q := table.Imports.
+		SELECT(
+			table.Imports.ID,
+			table.Imports.UserID,
+			table.Imports.Status,
+		).
+		FROM(table.Imports).
+		WHERE(mysqldialect.AND(
+			table.Imports.UserID.EQ(mysqldialect.Blob(userID.Binary())),
+			table.Imports.FileSha256.EQ(mysqldialect.Blob(fileSHA256)),
+		))
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s", logPrefix, getByUserAndFileSHA256LogPrefix), q)
+
+	var row model.Imports
+	if err := q.QueryContext(ctx, r.db, &row); err != nil {
+		return nil, fmt.Errorf("%s.%s: %w", logPrefix, getByUserAndFileSHA256LogPrefix, err)
+	}
+
+	return toIDUserAndStatusDomain(&row), nil
 }

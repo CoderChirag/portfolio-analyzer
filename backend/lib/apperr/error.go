@@ -24,6 +24,7 @@ type DuplicateError struct {
 	Key    string // index name, e.g. "uq_users_email"
 	Field  string // JSON field, e.g. "email" (empty if the key isn't mapped)
 	Reason error  // model sentinel (nil if the key isn't mapped)
+	Data   any    // additional data, optional
 	Err    error  // original driver error
 }
 
