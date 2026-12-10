@@ -5,7 +5,6 @@ DROP TABLE IF EXISTS `import_row_errors`;
 DROP TABLE IF EXISTS `jobs`;
 DROP TABLE IF EXISTS `import_files`;
 DROP TABLE IF EXISTS `imports`;
-DROP TABLE IF EXISTS `instrument_aliases`;
 DROP TABLE IF EXISTS `mutual_fund_details`;
 DROP TABLE IF EXISTS `instrument_listings`;
 DROP TABLE IF EXISTS `instruments`;

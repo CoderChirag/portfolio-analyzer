@@ -15,7 +15,6 @@ func UseSchema(schema string) {
 	ImportFiles = ImportFiles.FromSchema(schema)
 	ImportRowErrors = ImportRowErrors.FromSchema(schema)
 	Imports = Imports.FromSchema(schema)
-	InstrumentAliases = InstrumentAliases.FromSchema(schema)
 	InstrumentListings = InstrumentListings.FromSchema(schema)
 	Instruments = Instruments.FromSchema(schema)
 	Jobs = Jobs.FromSchema(schema)

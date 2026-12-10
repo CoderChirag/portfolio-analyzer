@@ -81,22 +81,6 @@ CREATE TABLE IF NOT EXISTS `mutual_fund_details` (
   CONSTRAINT `fk_mf_details_instrument` FOREIGN KEY (`instrument_id`) REFERENCES `instruments` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
-CREATE TABLE IF NOT EXISTS `instrument_aliases` (
-  `id` BINARY(16) NOT NULL,
-  `data_source_id` SMALLINT UNSIGNED NOT NULL,
-  `alias` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
-  `normalized_alias` VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  `instrument_id` BINARY(16) NOT NULL,
-  `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_aliases_source_alias` (`data_source_id`, `alias`),
-  KEY `idx_aliases_normalized` (`normalized_alias`),
-  KEY `idx_aliases_instrument` (`instrument_id`),
-  CONSTRAINT `fk_aliases_source` FOREIGN KEY (`data_source_id`) REFERENCES `data_sources` (`id`),
-  CONSTRAINT `fk_aliases_instrument` FOREIGN KEY (`instrument_id`) REFERENCES `instruments` (`id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 -- Imports: What user sees
 CREATE TABLE IF NOT EXISTS `imports` (
   `id` BINARY(16) NOT NULL,
