@@ -12,11 +12,14 @@ import (
 )
 
 const (
-	mysqlErrDuplicateEntry  = 1062
-	mysqlErrLockWaitTimeout = 1205
-	mysqlErrDeadlock        = 1213
-	mysqlErrRowIsReferenced = 1451 // delete/update blocked by a child row
-	mysqlErrNoReferencedRow = 1452 // insert/update points at a missing parent
+	mysqlErrDuplicateEntry           = 1062
+	mysqlErrLockWaitTimeout          = 1205
+	mysqlErrDeadlock                 = 1213
+	mysqlErrOutOfRange               = 1264
+	mysqlErrDataTooLong              = 1406
+	mysqlErrRowIsReferenced          = 1451 // delete/update blocked by a child row
+	mysqlErrNoReferencedRow          = 1452 // insert/update points at a missing parent
+	mysqlErrCheckConstraintViolation = 3819
 )
 
 // UniqueKeyField describes which field and sentinel a unique key represents.
@@ -45,12 +48,18 @@ func MapError(err error) error {
 			dup.Key = m[1]
 		}
 		return dup
-	case mysqlErrRowIsReferenced:
-		return fmt.Errorf("%w: %w", apperr.ErrReferenced, err)
-	case mysqlErrNoReferencedRow:
-		return fmt.Errorf("%w: %w", apperr.ErrInvalidRef, err)
 	case mysqlErrDeadlock, mysqlErrLockWaitTimeout:
 		return fmt.Errorf("%w: %w", apperr.ErrRetryable, err)
+	case mysqlErrOutOfRange:
+		return fmt.Errorf("%w: %w: %w", apperr.ErrPermanent, apperr.ErrOutOfRange, err)
+	case mysqlErrDataTooLong:
+		return fmt.Errorf("%w: %w: %w", apperr.ErrPermanent, apperr.ErrDataTooLong, err)
+	case mysqlErrRowIsReferenced:
+		return fmt.Errorf("%w: %w: %w", apperr.ErrPermanent, apperr.ErrReferenced, err)
+	case mysqlErrNoReferencedRow:
+		return fmt.Errorf("%w: %w: %w", apperr.ErrPermanent, apperr.ErrInvalidRef, err)
+	case mysqlErrCheckConstraintViolation:
+		return fmt.Errorf("%w: %w: %w", apperr.ErrPermanent, apperr.ErrInvalidData, err)
 	}
 
 	return err

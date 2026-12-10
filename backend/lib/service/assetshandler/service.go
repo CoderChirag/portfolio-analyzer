@@ -7,31 +7,30 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 )
 
 const (
-	logPrefix                = "service:AssetsHandlerService"
+	logPrefix                = "service:AssetsHandler"
 	importLogPrefix          = "Import"
 	getImportStatusPrefix    = "GetImportStatus"
 	getImportStatusLogPrefix = "GetImportStatus"
 )
 
-type Service struct {
+type AssetsHandler struct {
 	instruments []Instrument
 	repos       *TxRepos
 	transactor  Transactor
 }
 
-func New(instruments []Instrument, repos *TxRepos, transactor Transactor) *Service {
-	return &Service{
+func New(instruments []Instrument, repos *TxRepos, transactor Transactor) *AssetsHandler {
+	return &AssetsHandler{
 		instruments: instruments,
 		repos:       repos,
 		transactor:  transactor,
 	}
 }
 
-func (s *Service) getInstrument(a domain.AssetTypeCode) Instrument {
+func (s *AssetsHandler) getInstrument(a domain.AssetTypeCode) Instrument {
 	for _, i := range s.instruments {
 		if slices.Contains(i.AssetType(), a) {
 			return i
@@ -40,7 +39,7 @@ func (s *Service) getInstrument(a domain.AssetTypeCode) Instrument {
 	return nil
 }
 
-func (s *Service) Import(ctx context.Context, p *domain.ImportParams, contentType domain.ContentType) (*domain.ImportJobStatus, error) {
+func (s *AssetsHandler) Import(ctx context.Context, p *domain.ImportParams, contentType domain.ContentType) (*domain.ImportJobStatus, error) {
 	imp, err := domain.NewImport(p)
 	if err != nil {
 		return nil, fmt.Errorf("%s.%s: new import: %w", logPrefix, importLogPrefix, err)
@@ -57,19 +56,20 @@ func (s *Service) Import(ctx context.Context, p *domain.ImportParams, contentTyp
 		return nil, fmt.Errorf("%s.%s: new import_file: %w", logPrefix, importLogPrefix, err)
 	}
 
-	job, err := domain.NewImportJob(imp, time.Now().UTC().Truncate(time.Millisecond), p.RequestID)
+	job, err := domain.NewImportJob(imp, p.RequestID)
 	if err != nil {
 		// Unwapping error to make every error a 500 here
 		return nil, fmt.Errorf("%s.%s: new import_job: %s", logPrefix, importLogPrefix, err.Error())
 	}
 
 	if err := s.transactor.WithinTx(ctx, func(ctx context.Context, r *TxRepos) error {
-		if err := r.Imports.Create(ctx, imp); err != nil {
+		if err := r.Imports.Create(ctx, &domain.ImportWithFile{
+			Import: imp,
+			File:   impFile,
+		}); err != nil {
 			return fmt.Errorf("import create: %w", err)
 		}
-		if err := r.ImportFiles.Create(ctx, imp, impFile); err != nil {
-			return fmt.Errorf("import_file create: %w", err)
-		}
+
 		if err := r.Jobs.Create(ctx, job); err != nil {
 			// Unwapping error to make every error a 500 here
 			return fmt.Errorf("job create: %s", err.Error())
@@ -99,7 +99,7 @@ func (s *Service) Import(ctx context.Context, p *domain.ImportParams, contentTyp
 	}, nil
 }
 
-func (s *Service) GetImportStatus(ctx context.Context, p *domain.GetImportStatusParams) (*domain.ImportJobStatus, error) {
+func (s *AssetsHandler) GetImportStatus(ctx context.Context, p *domain.GetImportStatusParams) (*domain.ImportJobStatus, error) {
 	var job *domain.JobIDUserAndStatus
 	var imp *domain.ImportIDUserAndStatus
 	var err error

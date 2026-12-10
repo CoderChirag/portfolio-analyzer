@@ -27,7 +27,7 @@ func (es ValidationError) Error() string {
 	for i, e := range es {
 		msgs[i] = e.Error()
 	}
-	return "validation failed: " + strings.Join(msgs, "; ")
+	return strings.Join(msgs, "; ")
 }
 
 // Unwrap lets errors.Is / errors.As see every field error (Go 1.20+).

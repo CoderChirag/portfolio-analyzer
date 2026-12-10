@@ -23,6 +23,7 @@ type Jobs struct {
 	MaxAttempts uint16
 	AvailableAt time.Time
 	LockedBy    *string
+	ClaimSeq    uint64
 	LastError   *string
 	FinishedAt  *time.Time
 	CreatedAt   time.Time

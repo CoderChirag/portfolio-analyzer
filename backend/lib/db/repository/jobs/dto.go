@@ -15,6 +15,7 @@ func toJobModel(d *domain.Job) *model.Jobs {
 		Attempts:    d.Attempts,
 		MaxAttempts: d.MaxAttempts,
 		AvailableAt: d.AvailableAt,
+		ClaimSeq:    d.ClaimSeq,
 
 		CreatedAt: d.CreatedAt,
 		UpdatedAt: d.UpdatedAt,
@@ -40,11 +41,17 @@ func toJobModel(d *domain.Job) *model.Jobs {
 }
 
 func toIDUserAndStatusDomain(m *model.Jobs) *domain.JobIDUserAndStatus {
-	return &domain.JobIDUserAndStatus{
-		ID:     m.ID,
-		UserID: *m.UserID,
+	d := &domain.JobIDUserAndStatus{
+		ID: m.ID,
+
 		Status: m.Status,
 	}
+
+	if m.UserID != nil {
+		d.UserID = *m.UserID
+	}
+
+	return d
 }
 
 func toJobDomain(m *model.Jobs) *domain.Job {
@@ -57,6 +64,7 @@ func toJobDomain(m *model.Jobs) *domain.Job {
 		Attempts:    m.Attempts,
 		MaxAttempts: m.MaxAttempts,
 		AvailableAt: m.AvailableAt,
+		ClaimSeq:    m.ClaimSeq,
 
 		CreatedAt: m.CreatedAt,
 		UpdatedAt: m.UpdatedAt,

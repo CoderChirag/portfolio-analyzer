@@ -109,3 +109,20 @@ func (f *ImportFile) Validate(imp *Import) error {
 
 	return errs.Err()
 }
+
+type ImportWithFile struct {
+	*Import
+	File *ImportFile
+}
+
+func (i *ImportWithFile) Validate() error {
+	if err := i.Import.Validate(); err != nil {
+		return err
+	}
+
+	if err := i.File.Validate(i.Import); err != nil {
+		return err
+	}
+
+	return nil
+}

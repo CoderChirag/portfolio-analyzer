@@ -1,7 +1,12 @@
 package domain
 
 import (
-	"time"
+	"coderchirag/folio-tracker/lib/apperr"
+	"errors"
+)
+
+var (
+	ErrIDRequired = errors.New("id required")
 )
 
 type IDAndUserID struct {
@@ -9,21 +14,20 @@ type IDAndUserID struct {
 	UserID ID
 }
 
-type ImportIDUserAndStatus struct {
-	UserID ID
-	ID     ID
-	Status ImportStatus
+func (i *IDAndUserID) Validate() error {
+	var errs apperr.ValidationError
+	if i.ID.IsZero() {
+		errs.Add("id", ErrIDRequired)
+	}
+
+	if i.UserID.IsZero() {
+		errs.Add("userId", ErrUserIDRequired)
+	}
+
+	return errs.Err()
 }
 
-type JobIDUserAndStatus struct {
-	UserID ID
-	ID     ID
-	Status JobStatus
-}
-
-type JobClaim struct {
-	WorkerID string
-	Type     JobType
-	Limit    int
-	Lease    time.Duration
+type LimitAndOffset struct {
+	Limit  int
+	Offset int
 }

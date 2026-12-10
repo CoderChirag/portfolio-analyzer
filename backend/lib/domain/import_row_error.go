@@ -5,6 +5,7 @@ import (
 	"coderchirag/folio-tracker/lib/utils"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -28,6 +29,7 @@ var (
 	ErrRowErrorMessageRequired = errors.New("message is required")
 	ErrRowErrorMessageTooLong  = errors.New("message must be at most 1024 characters")
 	ErrRowErrorRawRowInvalid   = errors.New("raw row must be a JSON object")
+	ErrImportIDMismatch        = errors.New("mismatch between import.id and import_row_err.import_id")
 )
 
 // ImportRowError records why one row of an imported file was skipped.
@@ -112,4 +114,28 @@ func (e *ImportRowError) Validate() error {
 	}
 
 	return errs.Err()
+}
+
+type ImportWithRowErrors struct {
+	*Import
+	RowErrors []*ImportRowError
+}
+
+func (i *ImportWithRowErrors) Validate() error {
+	if err := i.Import.Validate(); err != nil {
+		return err
+	}
+
+	for idx, e := range i.RowErrors {
+		if e.ImportID != i.ID {
+			var ve apperr.ValidationError
+			ve.Add("import_id", fmt.Errorf("row_error[%d]: %w", idx, ErrImportIDMismatch))
+			return ve.Err()
+		}
+		if err := e.Validate(); err != nil {
+			return fmt.Errorf("RowError[%d]: %w", idx, err)
+		}
+	}
+
+	return nil
 }

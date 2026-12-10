@@ -96,3 +96,7 @@ func dropFillers(tokens []string) []string {
 	}
 	return out
 }
+
+func NormalizeName(name string) string {
+	return strings.ReplaceAll(strings.TrimSpace(strings.ToLower(name)), " ", "_")
+}

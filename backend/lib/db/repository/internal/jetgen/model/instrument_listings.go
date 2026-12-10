@@ -13,10 +13,11 @@ import (
 )
 
 type InstrumentListings struct {
-	ID           domain.ID `sql:"primary_key"`
-	InstrumentID domain.ID
-	Exchange     domain.Exchange
-	Symbol       string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID            domain.ID `sql:"primary_key"`
+	InstrumentID  domain.ID
+	Exchange      domain.Exchange
+	Symbol        string
+	SymbolRecency time.Time
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }

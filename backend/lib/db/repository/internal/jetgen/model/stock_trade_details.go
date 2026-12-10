@@ -14,6 +14,7 @@ import (
 
 type StockTradeDetails struct {
 	TransactionID   domain.ID `sql:"primary_key"`
+	UserID          domain.ID
 	TradeDate       time.Time
 	Exchange        domain.Exchange
 	ExchangeOrderID string

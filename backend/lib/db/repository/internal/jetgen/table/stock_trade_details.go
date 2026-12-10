@@ -18,6 +18,7 @@ type stockTradeDetailsTable struct {
 
 	// Columns
 	TransactionID   mysql.ColumnBlob
+	UserID          mysql.ColumnBlob
 	TradeDate       mysql.ColumnDate
 	Exchange        mysql.ColumnString
 	ExchangeOrderID mysql.ColumnString
@@ -65,13 +66,14 @@ func newStockTradeDetailsTable(schemaName, tableName, alias string) *StockTradeD
 func newStockTradeDetailsTableImpl(schemaName, tableName, alias string) stockTradeDetailsTable {
 	var (
 		TransactionIDColumn   = mysql.BlobColumn("transaction_id")
+		UserIDColumn          = mysql.BlobColumn("user_id")
 		TradeDateColumn       = mysql.DateColumn("trade_date")
 		ExchangeColumn        = mysql.StringColumn("exchange")
 		ExchangeOrderIDColumn = mysql.StringColumn("exchange_order_id")
 		CreatedAtColumn       = mysql.TimestampColumn("created_at")
 		UpdatedAtColumn       = mysql.TimestampColumn("updated_at")
-		allColumns            = mysql.ColumnList{TransactionIDColumn, TradeDateColumn, ExchangeColumn, ExchangeOrderIDColumn, CreatedAtColumn, UpdatedAtColumn}
-		mutableColumns        = mysql.ColumnList{TradeDateColumn, ExchangeColumn, ExchangeOrderIDColumn, CreatedAtColumn, UpdatedAtColumn}
+		allColumns            = mysql.ColumnList{TransactionIDColumn, UserIDColumn, TradeDateColumn, ExchangeColumn, ExchangeOrderIDColumn, CreatedAtColumn, UpdatedAtColumn}
+		mutableColumns        = mysql.ColumnList{UserIDColumn, TradeDateColumn, ExchangeColumn, ExchangeOrderIDColumn, CreatedAtColumn, UpdatedAtColumn}
 		defaultColumns        = mysql.ColumnList{CreatedAtColumn, UpdatedAtColumn}
 	)
 
@@ -80,6 +82,7 @@ func newStockTradeDetailsTableImpl(schemaName, tableName, alias string) stockTra
 
 		//Columns
 		TransactionID:   TransactionIDColumn,
+		UserID:          UserIDColumn,
 		TradeDate:       TradeDateColumn,
 		Exchange:        ExchangeColumn,
 		ExchangeOrderID: ExchangeOrderIDColumn,

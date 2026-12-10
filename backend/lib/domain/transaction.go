@@ -3,9 +3,8 @@ package domain
 import (
 	"coderchirag/folio-tracker/lib/apperr"
 	"coderchirag/folio-tracker/lib/utils"
+	"database/sql/driver"
 	"errors"
-	"regexp"
-	"strings"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -18,10 +17,31 @@ const (
 	txnPricePrecision, txnPriceScale       = 20, 6
 )
 
-const DefaultCurrency = "INR"
+type Currency string
+
+func (c Currency) Value() (driver.Value, error) {
+	return string(c), nil
+}
+
+func (c Currency) IsValid() bool {
+	switch c {
+	case CurrencyINR:
+		return true
+	}
+	return false
+}
+
+const (
+	CurrencyINR     Currency = "INR"
+	DefaultCurrency Currency = CurrencyINR
+)
 
 // marketLocation is the exchange calendar's time zone; trade_date is a date in it.
-var marketLocation = time.FixedZone("IST", 5*60*60+30*60)
+var IndianMarketLocation = time.FixedZone("IST", 5*60*60+30*60)
+
+func TradeDateOf(executedAt time.Time) time.Time {
+	return utils.DateOnly(executedAt.In(IndianMarketLocation))
+}
 
 var (
 	ErrTxnUserRequired       = errors.New("user is required")
@@ -33,8 +53,12 @@ var (
 	ErrTxnQuantityInvalid    = errors.New("quantity must be positive with at most 14 integer and 6 decimal digits")
 	ErrTxnAmountInvalid      = errors.New("amount must be positive with at most 16 integer and 4 decimal digits")
 	ErrTxnPriceInvalid       = errors.New("price must be positive with at most 14 integer and 6 decimal digits")
-	ErrTxnCurrencyInvalid    = errors.New("currency must be a 3-letter ISO 4217 code")
 	ErrTxnImportInvalid      = errors.New("import id is invalid")
+
+	ErrCurrencyInvalid    = errors.New("currency not supported")
+	ErrExecutedAtRequired = errors.New("execution time required")
+
+	ErrDuplicateTransaction = errors.New("duplicate transaction")
 )
 
 // Transaction is one row of the core ledger, common to every asset class.
@@ -50,7 +74,7 @@ type Transaction struct {
 	Quantity          decimal.Decimal
 	Amount            decimal.Decimal
 	Price             decimal.Decimal
-	Currency          string
+	Currency          Currency
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 }
@@ -67,10 +91,8 @@ type TransactionParams struct {
 	Quantity        decimal.Decimal
 	Amount          decimal.Decimal
 	Price           decimal.Decimal
-	Currency        string // empty means DefaultCurrency
+	Currency        Currency // empty means DefaultCurrency
 }
-
-var currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
 
 // NewTransaction normalizes and validates input and assigns a fresh ID.
 // On failure it returns apperr.ValidationError listing every invalid field.
@@ -92,7 +114,7 @@ func NewTransaction(p *TransactionParams) (*Transaction, error) {
 		Quantity:          p.Quantity,
 		Amount:            p.Amount,
 		Price:             p.Price,
-		Currency:          strings.ToUpper(strings.TrimSpace(p.Currency)),
+		Currency:          p.Currency,
 	}
 	if t.Currency == "" {
 		t.Currency = DefaultCurrency
@@ -134,25 +156,48 @@ func (t *Transaction) Validate(tt TransactionType) error {
 	switch {
 	case t.TradeDate.IsZero():
 		errs.Add("tradeDate", ErrTxnTradeDateRequired)
-	case !utils.DateOnly(t.ExecutedAt.In(marketLocation)).Equal(t.TradeDate):
+	case !TradeDateOf(t.ExecutedAt).Equal(t.TradeDate):
 		errs.Add("tradeDate", ErrTxnTradeDateMismatch)
 	}
 
-	if !utils.FitsDecimal(t.Quantity, txnQuantityPrecision, txnQuantityScale) {
-		errs.Add("quantity", ErrTxnQuantityInvalid)
+	if err := validateTxnQty(t.Quantity); err != nil {
+		errs.Add("quantity", err)
 	}
 
-	if !utils.FitsDecimal(t.Amount, txnAmountPrecision, txnAmountScale) {
-		errs.Add("amount", ErrTxnAmountInvalid)
+	if err := validateTxnAmount(t.Amount); err != nil {
+		errs.Add("amount", err)
 	}
 
-	if !utils.FitsDecimal(t.Price, txnPricePrecision, txnPriceScale) {
-		errs.Add("price", ErrTxnPriceInvalid)
+	if !t.Price.IsZero() {
+		if err := validateTxnPrice(t.Price); err != nil {
+			errs.Add("price", err)
+		}
 	}
 
-	if !currencyPattern.MatchString(t.Currency) {
-		errs.Add("currency", ErrTxnCurrencyInvalid)
+	if !t.Currency.IsValid() {
+		errs.Add("currency", ErrCurrencyInvalid)
 	}
 
 	return errs.Err()
+}
+
+func validateTxnQty(qty decimal.Decimal) error {
+	if !utils.FitsDecimal(qty, txnQuantityPrecision, txnQuantityScale) {
+		return ErrTxnQuantityInvalid
+	}
+	return nil
+}
+
+func validateTxnAmount(amount decimal.Decimal) error {
+	if !utils.FitsDecimal(amount, txnAmountPrecision, txnAmountScale) {
+		return ErrTxnAmountInvalid
+	}
+	return nil
+}
+
+func validateTxnPrice(price decimal.Decimal) error {
+	if !utils.FitsDecimal(price, txnPricePrecision, txnPriceScale) {
+		return ErrTxnPriceInvalid
+	}
+	return nil
 }

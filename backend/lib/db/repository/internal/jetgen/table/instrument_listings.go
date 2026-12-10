@@ -17,12 +17,13 @@ type instrumentListingsTable struct {
 	mysql.Table
 
 	// Columns
-	ID           mysql.ColumnBlob
-	InstrumentID mysql.ColumnBlob
-	Exchange     mysql.ColumnString
-	Symbol       mysql.ColumnString
-	CreatedAt    mysql.ColumnTimestamp
-	UpdatedAt    mysql.ColumnTimestamp
+	ID            mysql.ColumnBlob
+	InstrumentID  mysql.ColumnBlob
+	Exchange      mysql.ColumnString
+	Symbol        mysql.ColumnString
+	SymbolRecency mysql.ColumnTimestamp
+	CreatedAt     mysql.ColumnTimestamp
+	UpdatedAt     mysql.ColumnTimestamp
 
 	AllColumns     mysql.ColumnList
 	MutableColumns mysql.ColumnList
@@ -64,27 +65,29 @@ func newInstrumentListingsTable(schemaName, tableName, alias string) *Instrument
 
 func newInstrumentListingsTableImpl(schemaName, tableName, alias string) instrumentListingsTable {
 	var (
-		IDColumn           = mysql.BlobColumn("id")
-		InstrumentIDColumn = mysql.BlobColumn("instrument_id")
-		ExchangeColumn     = mysql.StringColumn("exchange")
-		SymbolColumn       = mysql.StringColumn("symbol")
-		CreatedAtColumn    = mysql.TimestampColumn("created_at")
-		UpdatedAtColumn    = mysql.TimestampColumn("updated_at")
-		allColumns         = mysql.ColumnList{IDColumn, InstrumentIDColumn, ExchangeColumn, SymbolColumn, CreatedAtColumn, UpdatedAtColumn}
-		mutableColumns     = mysql.ColumnList{InstrumentIDColumn, ExchangeColumn, SymbolColumn, CreatedAtColumn, UpdatedAtColumn}
-		defaultColumns     = mysql.ColumnList{CreatedAtColumn, UpdatedAtColumn}
+		IDColumn            = mysql.BlobColumn("id")
+		InstrumentIDColumn  = mysql.BlobColumn("instrument_id")
+		ExchangeColumn      = mysql.StringColumn("exchange")
+		SymbolColumn        = mysql.StringColumn("symbol")
+		SymbolRecencyColumn = mysql.TimestampColumn("symbol_recency")
+		CreatedAtColumn     = mysql.TimestampColumn("created_at")
+		UpdatedAtColumn     = mysql.TimestampColumn("updated_at")
+		allColumns          = mysql.ColumnList{IDColumn, InstrumentIDColumn, ExchangeColumn, SymbolColumn, SymbolRecencyColumn, CreatedAtColumn, UpdatedAtColumn}
+		mutableColumns      = mysql.ColumnList{InstrumentIDColumn, ExchangeColumn, SymbolColumn, SymbolRecencyColumn, CreatedAtColumn, UpdatedAtColumn}
+		defaultColumns      = mysql.ColumnList{CreatedAtColumn, UpdatedAtColumn}
 	)
 
 	return instrumentListingsTable{
 		Table: mysql.NewTable(schemaName, tableName, alias, allColumns...),
 
 		//Columns
-		ID:           IDColumn,
-		InstrumentID: InstrumentIDColumn,
-		Exchange:     ExchangeColumn,
-		Symbol:       SymbolColumn,
-		CreatedAt:    CreatedAtColumn,
-		UpdatedAt:    UpdatedAtColumn,
+		ID:            IDColumn,
+		InstrumentID:  InstrumentIDColumn,
+		Exchange:      ExchangeColumn,
+		Symbol:        SymbolColumn,
+		SymbolRecency: SymbolRecencyColumn,
+		CreatedAt:     CreatedAtColumn,
+		UpdatedAt:     UpdatedAtColumn,
 
 		AllColumns:     allColumns,
 		MutableColumns: mutableColumns,

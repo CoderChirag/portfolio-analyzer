@@ -8,23 +8,23 @@ import (
 )
 
 const (
-	logPrefix               = "service:AccountsService"
+	logPrefix               = "service:Accounts"
 	signUpLogPrefix         = "Signup"
 	getUserByIDLogPrefix    = "GetUserByID"
 	getUserByEmailLogPrefix = "GetUserByEmail"
 )
 
-type Service struct {
+type Accounts struct {
 	users UserStore
 }
 
-func New(users UserStore) *Service {
-	return &Service{
+func New(users UserStore) *Accounts {
+	return &Accounts{
 		users: users,
 	}
 }
 
-func (s *Service) SignUp(ctx context.Context, in *domain.UserParams) (*domain.User, error) {
+func (s *Accounts) SignUp(ctx context.Context, in *domain.UserParams) (*domain.User, error) {
 	u, err := domain.NewUser(in)
 	if err != nil {
 		return nil, err
@@ -37,7 +37,7 @@ func (s *Service) SignUp(ctx context.Context, in *domain.UserParams) (*domain.Us
 	return u, nil
 }
 
-func (s *Service) GetUserByID(ctx context.Context, id string) (*domain.User, error) {
+func (s *Accounts) GetUserByID(ctx context.Context, id string) (*domain.User, error) {
 	userID, err := domain.ParseID(id)
 	if err != nil {
 		var errs apperr.ValidationError
@@ -53,7 +53,7 @@ func (s *Service) GetUserByID(ctx context.Context, id string) (*domain.User, err
 	return u, nil
 }
 
-func (s *Service) GetUserByEmail(ctx context.Context, email string) (*domain.User, error) {
+func (s *Accounts) GetUserByEmail(ctx context.Context, email string) (*domain.User, error) {
 	if err := domain.ValidateEmail(email); err != nil {
 		var errs apperr.ValidationError
 		errs.Add("email", err)

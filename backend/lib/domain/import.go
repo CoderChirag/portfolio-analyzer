@@ -21,10 +21,18 @@ const (
 	importErrorMsgMaxLen  = 1024 // VARCHAR(1024), counted in characters
 )
 
+// eg, transactions, holdings etc.
+type ImportType string
+
+const (
+	ImportTypeTransactions ImportType = "orders"
+)
+
 // ImportKind picks the parser for a file. One data source can export several kinds.
 type ImportKind struct {
 	datasource DataSourceCode
 	assetType  AssetTypeCode
+	importType ImportType
 	importKind string
 }
 
@@ -34,6 +42,10 @@ func (k ImportKind) DataSource() DataSourceCode {
 
 func (k ImportKind) AssetType() AssetTypeCode {
 	return k.assetType
+}
+
+func (k ImportKind) ImportType() ImportType {
+	return k.importType
 }
 
 func (k ImportKind) String() string {
@@ -62,6 +74,7 @@ func (k *ImportKind) Scan(src any) error {
 	case ImportGrowwStockOrders.String():
 		k.datasource = ImportGrowwStockOrders.datasource
 		k.assetType = ImportGrowwStockOrders.assetType
+		k.importType = ImportGrowwStockOrders.importType
 		k.importKind = importKind
 	default:
 		return ErrImportKindInvalid
@@ -72,7 +85,7 @@ func (k *ImportKind) Scan(src any) error {
 func (k ImportKind) IsValid() bool {
 	switch k.importKind {
 	case ImportGrowwStockOrders.importKind:
-		if k.datasource != SourceGroww || k.assetType != AssetStock {
+		if k.datasource != SourceGroww || k.assetType != AssetStock || k.importType != ImportTypeTransactions {
 			return false
 		}
 		return true
@@ -81,12 +94,14 @@ func (k ImportKind) IsValid() bool {
 }
 
 var (
-	ImportGrowwStockOrders = &ImportKind{
+	ImportGrowwStockOrders *ImportKind = &ImportKind{
 		datasource: SourceGroww,
 		assetType:  AssetStock,
-		importKind: fmt.Sprintf("%s_%s_orders",
+		importType: ImportTypeTransactions,
+		importKind: fmt.Sprintf("%s_%s_%s",
 			string(SourceGroww),
 			strings.ToLower(string(AssetStock)),
+			string(ImportTypeTransactions),
 		),
 	}
 )
@@ -123,7 +138,7 @@ func (s ImportStatus) IsTerminal() bool {
 }
 
 var (
-	ErrImportUserRequired     = errors.New("user is required")
+	ErrImportIDRequired       = errors.New("import id is required")
 	ErrImportSourceRequired   = errors.New("data source is required")
 	ErrImportKindInvalid      = errors.New("unsupported import kind")
 	ErrImportFileNameRequired = errors.New("file name is required")
@@ -149,7 +164,7 @@ type Import struct {
 	FileSize      uint32
 	FileSHA256    []byte
 	Status        ImportStatus
-	RowsTotal     uint32
+	RowsTotal     *uint32
 	RowsProcessed uint32
 	RowsImported  uint32
 	RowsDuplicate uint32
@@ -203,7 +218,7 @@ func (i *Import) Validate() error {
 	var errs apperr.ValidationError
 
 	if i.UserID.IsZero() {
-		errs.Add("user", ErrImportUserRequired)
+		errs.Add("user", ErrUserIDRequired)
 	}
 
 	if i.DataSourceID.IsZero() {
@@ -238,11 +253,11 @@ func (i *Import) Validate() error {
 		errs.Add("status", ErrImportStatusInvalid)
 	}
 
-	if i.RowsTotal != 0 && i.RowsProcessed > i.RowsTotal {
+	if i.RowsTotal != nil && *i.RowsTotal != 0 && i.RowsProcessed > *i.RowsTotal {
 		errs.Add("rowsProcessed", ErrImportRowsInvalid)
 	}
 
-	if i.FinishedAt.Before(i.StartedAt) {
+	if !i.FinishedAt.IsZero() && i.FinishedAt.Before(i.StartedAt) {
 		errs.Add("finishedAt", ErrImportFinishedInvalid)
 	}
 
@@ -256,4 +271,14 @@ func (i *Import) Validate() error {
 	}
 
 	return errs.Err()
+}
+
+type ImportIDUserAndStatus struct {
+	UserID ID
+	ID     ID
+	Status ImportStatus
+}
+
+type ImportStatusFilter struct {
+	Statuses []ImportStatus
 }

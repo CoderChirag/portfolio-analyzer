@@ -32,6 +32,7 @@ var columnTypes = map[string]any{
 
 	"instrument_listings.exchange": domain.Exchange(""),
 	"stock_trade_details.exchange": domain.Exchange(""),
+	"transactions.currency":        domain.Currency(""),
 
 	"imports.kind":              domain.ImportKind{},
 	"imports.status":            domain.ImportStatus(""),

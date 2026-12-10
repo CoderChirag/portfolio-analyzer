@@ -18,7 +18,7 @@ var (
 	ErrWorkerIDInvalid       = errors.New("invalid worker id")
 	ErrMinPollInvalid        = errors.New("invalid min poll interval")
 	ErrMaxPollInvalid        = errors.New("invalid max poll interval")
-	ErrShutdownGraceInvalid  = errors.New("invalid shutdown grace")
+	ErrShutdownGraceInvalid  = errors.New("invalid shutdown grace for the queue")
 	ErrReleaseTimeoutInvalid = errors.New("invalid release timeout")
 	ErrReapIntervalInvalid   = errors.New("invalid reap interval")
 	ErrReapLimitInvalid      = errors.New("reap limit invalid")

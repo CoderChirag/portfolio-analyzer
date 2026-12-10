@@ -1,7 +1,8 @@
 package assetshandler
 
 type TxRepos struct {
-	Imports     ImportRepo
-	ImportFiles ImportFileRepo
-	Jobs        JobRepo
+	Imports      ImportRepo
+	Transactions TransactionRepo
+	Jobs         JobRepo
+	Users        UserRepo
 }

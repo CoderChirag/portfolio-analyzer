@@ -66,3 +66,13 @@ func TruncateRunes(s string, n int) string {
 	}
 	return s
 }
+
+func ContainsWord(s string, word string) bool {
+	words := strings.Split(s, " ")
+	for _, w := range words {
+		if w == word {
+			return true
+		}
+	}
+	return false
+}

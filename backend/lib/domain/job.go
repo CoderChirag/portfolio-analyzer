@@ -74,6 +74,7 @@ func (s JobStatus) IsTerminal() bool {
 }
 
 var (
+	ErrJobIDRequired        = errors.New("job id is required")
 	ErrJobTypeInvalid       = errors.New("job type must be dot-separated lowercase words, at most 64 characters")
 	ErrJobPayloadInvalid    = errors.New("payload must be a JSON object")
 	ErrJobDedupeKeyInvalid  = errors.New("dedupe key must be at most 255 printable ASCII characters without spaces")
@@ -81,6 +82,7 @@ var (
 	ErrJobStatusInvalid     = errors.New("invalid job status")
 	ErrJobAttemptsInvalid   = errors.New("attempts must be between 0 and max attempts, and max attempts at least 1")
 	ErrJobAvailableRequired = errors.New("available time is required")
+	ErrWorkerIDInvalid      = errors.New("worker id invalid")
 	ErrJobLockedByTooLong   = errors.New("locked by must be at most 128 characters")
 	ErrJobLastErrorTooLong  = errors.New("last error must be at most 2048 characters")
 	ErrJobImportRequired    = errors.New("import is required")
@@ -88,6 +90,9 @@ var (
 
 	ErrLeaseLost    = errors.New("lease lost")
 	ErrLeaseExpired = errors.New("lease expired")
+
+	ErrJobLimitInvalid         = errors.New("job limit invalid")
+	ErrJobLeaseDurationInvalid = errors.New("job lease duration invalid")
 )
 
 // Job is one unit of background work. Its business outcome lives elsewhere (e.g. imports).
@@ -102,6 +107,7 @@ type Job struct {
 	MaxAttempts uint16
 	AvailableAt time.Time
 	LockedBy    string
+	ClaimSeq    uint64
 	LastError   string
 	FinishedAt  time.Time
 	CreatedAt   time.Time
@@ -140,8 +146,6 @@ func NewJob(p *JobParams) (*Job, error) {
 		UserID:      p.UserID,
 		Status:      JobQueued,
 		MaxAttempts: p.MaxAttempts,
-		// DATETIME(3) keeps milliseconds; truncate so the struct matches what is stored.
-		AvailableAt: p.AvailableAt.UTC().Truncate(time.Millisecond),
 	}
 
 	if j.MaxAttempts == 0 {
@@ -183,10 +187,6 @@ func (j *Job) Validate() error {
 		errs.Add("attempts", ErrJobAttemptsInvalid)
 	}
 
-	if j.AvailableAt.IsZero() {
-		errs.Add("availableAt", ErrJobAvailableRequired)
-	}
-
 	if j.LockedBy != "" && utf8.RuneCountInString(j.LockedBy) > jobLockedByMaxLen {
 		errs.Add("lockedBy", ErrJobLockedByTooLong)
 	}
@@ -215,7 +215,7 @@ type ImportJobPayload struct {
 }
 
 // NewImportJob queues processing of imp. The dedupe key allows one active job per import.
-func NewImportJob(imp *Import, now time.Time, requestID string) (*Job, error) {
+func NewImportJob(imp *Import, requestID string) (*Job, error) {
 	if imp == nil {
 		var errs apperr.ValidationError
 		errs.Add("import", ErrJobImportRequired)
@@ -228,8 +228,41 @@ func NewImportJob(imp *Import, now time.Time, requestID string) (*Job, error) {
 			RequestID: requestID,
 			ImportID:  imp.ID,
 		},
-		DedupeKey:   string(JobImportProcess) + ":" + imp.ID.String(),
-		UserID:      userID,
-		AvailableAt: now,
+		DedupeKey: string(JobImportProcess) + ":" + imp.ID.String(),
+		UserID:    userID,
 	})
+}
+
+type JobIDUserAndStatus struct {
+	UserID ID
+	ID     ID
+	Status JobStatus
+}
+
+type JobClaim struct {
+	WorkerID string
+	Type     JobType
+	Limit    int
+	Lease    time.Duration
+}
+
+func (j *JobClaim) Validate() error {
+	var errs apperr.ValidationError
+	if j.WorkerID == "" {
+		errs.Add("workerId", ErrWorkerIDInvalid)
+	}
+
+	if !j.Type.IsValid() {
+		errs.Add("type", ErrJobTypeInvalid)
+	}
+
+	if j.Limit == 0 {
+		errs.Add("limit", ErrJobLimitInvalid)
+	}
+
+	if j.Lease == 0 {
+		errs.Add("lease", ErrJobLeaseDurationInvalid)
+	}
+
+	return errs.Err()
 }

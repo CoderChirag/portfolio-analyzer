@@ -30,20 +30,20 @@ func Main() {
 		fatal("config parsing failed", err)
 	}
 
-	sqlDB := ensureDB(cfg)
+	sqlDB := db.EnsureDB(cfg)
 	defer sqlDB.Close()
-	verifyDB(sqlDB)
+	db.VerifyDB(sqlDB)
 
 	repository.UseSchema("")
 
 	repos := getRepos(sqlDB, db.SystemClock)
 	registry := getRegistries(ctx, repos)
 
-	services := getServices(sqlDB, repos)
+	services := getServices(sqlDB, registry, repos)
 	handlers := getHandlers(registry, services)
 
 	r := chi.NewRouter()
-	registerRoutes(r, *handlers)
+	registerRoutes(r, services, *handlers)
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),

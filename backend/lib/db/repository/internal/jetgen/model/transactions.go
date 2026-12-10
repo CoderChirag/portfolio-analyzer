@@ -25,7 +25,7 @@ type Transactions struct {
 	Quantity          decimal.Decimal
 	Amount            decimal.Decimal
 	Price             *decimal.Decimal
-	Currency          string
+	Currency          domain.Currency
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 }

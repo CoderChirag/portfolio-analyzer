@@ -8,7 +8,8 @@ import (
 )
 
 var (
-	ErrInvalidDataSource = errors.New("invalid data source")
+	ErrInvalidDataSource    = errors.New("invalid data source")
+	ErrDataSourceIDRequired = errors.New("data source id is required")
 )
 
 type DataSourceID uint16
@@ -26,6 +27,14 @@ type DataSourceCode string
 
 func (d DataSourceCode) IsEmpty() bool {
 	return d == ""
+}
+
+func (d DataSourceCode) Value() (driver.Value, error) {
+	return string(d), nil
+}
+
+func (d DataSourceCode) String() string {
+	return string(d)
 }
 
 const (

@@ -3,6 +3,7 @@ package domain
 import (
 	"coderchirag/folio-tracker/lib/apperr"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -16,10 +17,11 @@ const instrumentNameMaxLen = 255 // VARCHAR(255), counted in characters
 var (
 	ErrInstrumentAssetTypeRequired = errors.New("asset type is required")
 	ErrInstrumentNameRequired      = errors.New("name is required")
-	ErrInstrumentNameTooLong       = errors.New("name must be at most 255 characters")
+	ErrInstrumentNameTooLong       = errors.New(fmt.Sprintf("name must be at most %d characters", instrumentNameMaxLen))
 	ErrInstrumentNameInvalid       = errors.New("name contains invalid characters")
 	ErrInstrumentISINRequired      = errors.New("ISIN is required for stocks and ETFs")
 	ErrInstrumentISINInvalid       = errors.New("ISIN must be 2 letters, 9 letters/digits and a check digit")
+	ErrDuplicateISIN               = errors.New("duplicate isin")
 )
 
 type Instrument struct {
@@ -65,21 +67,39 @@ func (i *Instrument) Validate(at AssetType) error {
 		errs.Add("assetType", ErrInstrumentAssetTypeRequired)
 	}
 
-	switch n := utf8.RuneCountInString(i.Name); {
-	case n == 0:
-		errs.Add("name", ErrInstrumentNameRequired)
-	case n > instrumentNameMaxLen:
-		errs.Add("name", ErrInstrumentNameTooLong)
-	case strings.IndexFunc(i.Name, unicode.IsControl) >= 0:
-		errs.Add("name", ErrInstrumentNameInvalid)
+	if err := validateInstrumentName(i.Name); err != nil {
+		errs.Add("name", err)
 	}
 
-	switch {
-	case i.ISIN != "" && !isinPattern.MatchString(i.ISIN):
-		errs.Add("isin", ErrInstrumentISINInvalid)
-	case i.ISIN == "" && at.Code != "" && at.Code != AssetMF:
-		errs.Add("isin", ErrInstrumentISINRequired)
+	if err := validateISIN(i.ISIN, at.Code); err != nil {
+		errs.Add("isin", err)
 	}
 
 	return errs.Err()
+}
+
+func (i *Instrument) IsStock(at AssetType) bool {
+	return i.AssetTypeID == at.ID && (at.Code == AssetStock || at.Code == AssetETF)
+}
+
+func validateInstrumentName(name string) error {
+	switch n := utf8.RuneCountInString(name); {
+	case n == 0:
+		return ErrInstrumentNameRequired
+	case n > instrumentNameMaxLen:
+		return ErrInstrumentNameTooLong
+	case strings.IndexFunc(name, unicode.IsControl) >= 0:
+		return ErrInstrumentNameInvalid
+	}
+	return nil
+}
+
+func validateISIN(isin string, assetType AssetTypeCode) error {
+	switch {
+	case isin != "" && !isinPattern.MatchString(isin):
+		return ErrInstrumentISINInvalid
+	case isin == "" && assetType != "" && assetType != AssetMF:
+		return ErrInstrumentISINRequired
+	}
+	return nil
 }

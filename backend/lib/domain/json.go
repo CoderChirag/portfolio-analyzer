@@ -42,6 +42,13 @@ func (j JSON) MarshalJSON() ([]byte, error) {
 	return j, nil
 }
 
+func (j JSON) Unmarshal(out any) error {
+	if len(j) == 0 {
+		return fmt.Errorf("empty json")
+	}
+	return json.Unmarshal(j, out)
+}
+
 // IsObject mirrors CHECK (JSON_TYPE(col) = 'OBJECT').
 func (j JSON) IsObject() bool {
 	b := bytes.TrimSpace(j)

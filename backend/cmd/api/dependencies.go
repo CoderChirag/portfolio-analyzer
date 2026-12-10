@@ -5,21 +5,20 @@ import (
 	httpuploadshandler "coderchirag/folio-tracker/lib/api/http/handlers/uploads"
 	"coderchirag/folio-tracker/lib/db"
 	"coderchirag/folio-tracker/lib/db/repository"
-	assettypes "coderchirag/folio-tracker/lib/db/repository/asset_types"
 	assettypesrepo "coderchirag/folio-tracker/lib/db/repository/asset_types"
 	datasourcesrepo "coderchirag/folio-tracker/lib/db/repository/data_sources"
-	importfilesrepo "coderchirag/folio-tracker/lib/db/repository/import_files"
 	importsrepo "coderchirag/folio-tracker/lib/db/repository/imports"
+	instrumentsrepo "coderchirag/folio-tracker/lib/db/repository/instruments"
 	jobsrepo "coderchirag/folio-tracker/lib/db/repository/jobs"
-	transactiontypes "coderchirag/folio-tracker/lib/db/repository/transaction_types"
 	transactiontypesrepo "coderchirag/folio-tracker/lib/db/repository/transaction_types"
+	transactionsrepo "coderchirag/folio-tracker/lib/db/repository/transactions"
 	usersrepo "coderchirag/folio-tracker/lib/db/repository/users"
 	"coderchirag/folio-tracker/lib/registry"
 	"coderchirag/folio-tracker/lib/service/accounts"
 	"coderchirag/folio-tracker/lib/service/assetshandler"
-	"coderchirag/folio-tracker/lib/service/excel"
 	"coderchirag/folio-tracker/lib/service/instruments/stocks"
 	stocksgroww "coderchirag/folio-tracker/lib/service/instruments/stocks/providers/groww"
+	"coderchirag/folio-tracker/lib/service/tabular"
 	"context"
 
 	"github.com/jmoiron/sqlx"
@@ -30,20 +29,21 @@ type repoStore struct {
 	AssetType       *assettypesrepo.AssetType
 	TransactionType *transactiontypesrepo.TransactionType
 
-	User       *usersrepo.User
-	Import     *importsrepo.Import
-	ImportFile *importfilesrepo.ImportFile
-	Job        *jobsrepo.Job
+	User        *usersrepo.User
+	Import      *importsrepo.Import
+	Job         *jobsrepo.Job
+	Instrument  *instrumentsrepo.Instrument
+	Transaction *transactionsrepo.Transaction
 }
 
 type svcStore struct {
-	Accounts      *accounts.Service
-	AssetsHandler *assetshandler.Service
+	Accounts      *accounts.Accounts
+	AssetsHandler *assetshandler.AssetsHandler
 
-	Stocks      *stocks.Instrument
-	StocksGroww *stocksgroww.Provider
+	Stocks      *stocks.Stocks
+	StocksGroww *stocksgroww.Groww
 
-	ExcelParser *excel.Parser
+	Parser *tabular.Tabular
 }
 
 type handlerStore struct {
@@ -54,13 +54,14 @@ type handlerStore struct {
 func getRepos(db db.DBTX, clock db.Clock) *repoStore {
 	return &repoStore{
 		DataSource:      datasourcesrepo.New(db),
-		AssetType:       assettypes.New(db),
-		TransactionType: transactiontypes.New(db),
+		AssetType:       assettypesrepo.New(db),
+		TransactionType: transactiontypesrepo.New(db),
 
-		User:       usersrepo.New(db, clock),
-		Import:     importsrepo.New(db, clock),
-		ImportFile: importfilesrepo.New(db, clock),
-		Job:        jobsrepo.New(db, clock),
+		User:        usersrepo.New(db, clock),
+		Import:      importsrepo.New(db, clock),
+		Job:         jobsrepo.New(db, clock),
+		Instrument:  instrumentsrepo.New(db, clock),
+		Transaction: transactionsrepo.New(db, clock),
 	}
 }
 
@@ -77,29 +78,47 @@ func getRegistries(ctx context.Context, repos *repoStore) *registry.Registry {
 	return reg
 }
 
-func getServices(sqlDB *sqlx.DB, repos *repoStore) *svcStore {
-	xl := excel.New()
+func getServices(sqlDB *sqlx.DB, reg *registry.Registry, repos *repoStore) *svcStore {
+	tabular := tabular.New()
 
-	stocksGroww := stocksgroww.New(xl)
-	stocks := stocks.New([]stocks.Provider{stocksGroww})
+	stocksGroww := stocksgroww.New(tabular, &stocksgroww.Registry{
+		AssetType:       reg.AssetType(),
+		TransactionType: reg.TransactionType(),
+		DataSource:      reg.DataSource(),
+	})
+
+	stocks := stocks.New(&stocks.StocksParams{
+		Providers: []stocks.Provider{stocksGroww},
+		Repos: &stocks.TxRepos{
+			Instruments: repos.Instrument,
+		},
+		Reg: &stocks.Registry{
+			AssetType: reg.AssetType(),
+		},
+		BatchSize: &stocks.BatchSize{
+			MaxImportTxnBatchSize: 500,
+		},
+	})
 
 	assetsHandler := assetshandler.New(
 		[]assetshandler.Instrument{stocks},
 		&assetshandler.TxRepos{
-			Imports:     repos.Import,
-			ImportFiles: repos.ImportFile,
-			Jobs:        repos.Job,
+			Imports:      repos.Import,
+			Transactions: repos.Transaction,
+			Jobs:         repos.Job,
+			Users:        repos.User,
 		},
 		repository.NewTransactor(
 			sqlDB,
 			func(tx db.DBTX) *assetshandler.TxRepos {
 				return &assetshandler.TxRepos{
-					Imports:     repos.Import.WithTx(tx),
-					ImportFiles: repos.ImportFile.WithTx(tx),
-					Jobs:        repos.Job.WithTx(tx),
+					Imports:      repos.Import.WithTx(tx),
+					Transactions: repos.Transaction.WithTx(tx),
+					Jobs:         repos.Job.WithTx(tx),
+					Users:        repos.User.WithTx(tx),
 				}
 			},
-			5, // maxRetries
+			2, // maxRetries
 		),
 	)
 
@@ -110,7 +129,7 @@ func getServices(sqlDB *sqlx.DB, repos *repoStore) *svcStore {
 		Stocks:      stocks,
 		StocksGroww: stocksGroww,
 
-		ExcelParser: xl,
+		Parser: tabular,
 	}
 }
 

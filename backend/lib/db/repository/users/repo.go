@@ -15,11 +15,13 @@ import (
 )
 
 const (
-	logPrefix             = "repo:User"
-	createLogPrefix       = "Create"
-	getByIDLogPrefix      = "GetByID"
-	getByEmailLogPrefix   = "GetByEmail"
-	updateLogPrefix       = "Update"
+	logPrefix           = "repo:User"
+	createLogPrefix     = "Create"
+	getByIDLogPrefix    = "GetByID"
+	getByEmailLogPrefix = "GetByEmail"
+	updateLogPrefix     = "Update"
+	lockUserLogPrefix   = "LockUser"
+
 	execContextLogPrefix  = "ExecContext"
 	queryContextLogPrefix = "QueryContext"
 )
@@ -51,7 +53,7 @@ func (r *User) WithTx(tx db.DBTX) *User {
 
 func (r *User) Create(ctx context.Context, u *domain.User) error {
 	if err := u.Validate(); err != nil {
-		return err
+		return fmt.Errorf("%s.%s: %w", logPrefix, createLogPrefix, err)
 	}
 
 	now := r.now()
@@ -70,6 +72,12 @@ func (r *User) Create(ctx context.Context, u *domain.User) error {
 }
 
 func (r *User) GetByID(ctx context.Context, userID domain.ID) (*domain.User, error) {
+	if userID.IsZero() {
+		var errs apperr.ValidationError
+		errs.Add("userId", domain.ErrUserIDRequired)
+		return nil, fmt.Errorf("%s.%s: %w", logPrefix, getByIDLogPrefix, errs.Err())
+	}
+
 	q := table.Users.
 		SELECT(table.Users.AllColumns).
 		FROM(table.Users).
@@ -86,6 +94,12 @@ func (r *User) GetByID(ctx context.Context, userID domain.ID) (*domain.User, err
 }
 
 func (r *User) GetByEmail(ctx context.Context, userEmail string) (*domain.User, error) {
+	if err := domain.ValidateEmail(userEmail); err != nil {
+		var errs apperr.ValidationError
+		errs.Add("userEmail", err)
+		return nil, fmt.Errorf("%s.%s: %w", logPrefix, getByEmailLogPrefix, errs.Err())
+	}
+
 	q := table.Users.
 		SELECT(table.Users.AllColumns).
 		FROM(table.Users).
@@ -105,7 +119,7 @@ func (r *User) GetByEmail(ctx context.Context, userEmail string) (*domain.User, 
 // It returns ErrConflict if the version moved on, ErrNotFound if the row is gone.
 func (r *User) Update(ctx context.Context, u *domain.User) error {
 	if err := u.Validate(); err != nil {
-		return err
+		return fmt.Errorf("%s.%s: %w", logPrefix, updateLogPrefix, err)
 	}
 
 	row := toUserModel(u)
@@ -153,5 +167,28 @@ func (r *User) Update(ctx context.Context, u *domain.User) error {
 
 	u.Version++
 	u.UpdatedAt = now
+	return nil
+}
+
+// Must be called inside transaction
+func (r *User) LockUser(ctx context.Context, id domain.ID) error {
+	if id.IsZero() {
+		var errs apperr.ValidationError
+		errs.Add("id", domain.ErrUserIDRequired)
+		return fmt.Errorf("%s.%s: %w", logPrefix, lockUserLogPrefix, errs.Err())
+	}
+
+	q := table.Users.
+		SELECT(table.Users.ID).
+		FROM(table.Users).
+		WHERE(table.Users.ID.EQ(mysqldialect.Blob(id.Binary()))).
+		FOR(mysqldialect.UPDATE())
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s", logPrefix, lockUserLogPrefix), q)
+
+	var locked model.Users
+	if err := q.QueryContext(ctx, r.db, &locked); err != nil {
+		return fmt.Errorf("%s.%s:%s: %w", logPrefix, lockUserLogPrefix, queryContextLogPrefix, dberr.MapError(err))
+	}
+
 	return nil
 }

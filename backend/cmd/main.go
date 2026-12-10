@@ -4,6 +4,7 @@ import (
 	"coderchirag/folio-tracker/cmd/api"
 	"coderchirag/folio-tracker/cmd/jetgen"
 	"coderchirag/folio-tracker/cmd/migration"
+	"coderchirag/folio-tracker/cmd/worker"
 	"flag"
 	"os"
 )
@@ -20,6 +21,8 @@ func main() {
 		jetgen.Main(*out)
 	case "api":
 		api.Main()
+	case "worker":
+		worker.Main()
 	default:
 		flag.Usage()
 		os.Exit(1)

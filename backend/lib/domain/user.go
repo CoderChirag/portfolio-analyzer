@@ -18,6 +18,7 @@ const (
 )
 
 var (
+	ErrUserIDRequired    = errors.New("user id is required")
 	ErrUserNameRequired  = errors.New("name is required")
 	ErrUserNameTooLong   = errors.New("name must be at most 255 characters")
 	ErrUserNameInvalid   = errors.New("name contains invalid characters")

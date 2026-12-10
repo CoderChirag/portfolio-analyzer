@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS `instrument_listings` (
   `instrument_id` BINARY(16) NOT NULL,
   `exchange` VARCHAR(8) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   `symbol` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `symbol_recency` DATETIME(3) NOT NULL, 
   `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
@@ -136,6 +137,7 @@ CREATE TABLE IF NOT EXISTS `imports` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 -- Uploaded Bytes
+-- 1:1 mapping with imports
 CREATE TABLE IF NOT EXISTS `import_files` (
   `import_id` BINARY(16) NOT NULL,
   -- Normalized media type ("type/subtype", lowercase, no parameters), detected by the server.
@@ -164,8 +166,10 @@ CREATE TABLE IF NOT EXISTS `jobs` (
   `max_attempts` SMALLINT UNSIGNED NOT NULL DEFAULT 5,
   -- queued: run no earlier than this. running: lease expiry; past it, another worker may take over.
   `available_at` DATETIME(3) NOT NULL,
-  -- Worker identity (hostname:pid:goroutine) for debugging stuck jobs.
+  -- Worker identity (hostname:pid) for debugging stuck jobs.
   `locked_by` VARCHAR(128) NULL,
+  -- version vector for preventing stale writes
+  `claim_seq` BIGINT UNSIGNED NOT NULL DEFAULT 0,
   `last_error` VARCHAR(2048) NULL,
   `finished_at` DATETIME(3) NULL,
   `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -245,6 +249,11 @@ CREATE TABLE IF NOT EXISTS `transactions` (
   KEY `idx_txn_instrument` (`instrument_id`),
   KEY `idx_txn_type` (`transaction_type_id`),
   KEY `idx_txn_import` (`import_id`),
+  -- Target of stock_trade_details.fk_stock_trades_transaction: 
+  -- lets extension table copy user_id/trade_date
+  -- and have the database keep the copies equal
+  -- mysql needs FK of child table to be a Unique Key of parent table.
+  UNIQUE KEY `uq_txn_id_user_date` (`id`, `user_id`, `trade_date`),
   CONSTRAINT `fk_txn_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`),
   CONSTRAINT `fk_txn_source` FOREIGN KEY (`data_source_id`) REFERENCES `data_sources` (`id`),
   CONSTRAINT `fk_txn_instrument` FOREIGN KEY (`instrument_id`) REFERENCES `instruments` (`id`),
@@ -259,16 +268,24 @@ CREATE TABLE IF NOT EXISTS `transactions` (
 -- 1:1 extension of transactions for exchange-traded instruments (stocks, ETFs).
 CREATE TABLE IF NOT EXISTS `stock_trade_details` (
   `transaction_id` BINARY(16) NOT NULL,
-  -- Copy of transactions.trade_date: exchange order ids restart every trading day,
-  -- so the dedup key needs the date. Written once by the importer, never updated.
+  -- Copy of transactions.user_id and trade_date, kept equal by fk_stock_trades_transaction.
+  -- The dedup key needs both: exchange order ids restart every trading day, and
+  -- one user's upload must never collide with (or reveal) another user's trades.
+  `user_id` BINARY(16) NOT NULL,
   `trade_date` DATE NOT NULL,
   `exchange` VARCHAR(8) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   `exchange_order_id` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`transaction_id`),
-  UNIQUE KEY `uq_stock_trades_order` (`exchange`, `trade_date`, `exchange_order_id`),
-  CONSTRAINT `fk_stock_trades_transaction` FOREIGN KEY (`transaction_id`) REFERENCES `transactions` (`id`),
+  UNIQUE KEY `uq_stock_trades_order` (`user_id`, `exchange`, `trade_date`, `exchange_order_id`),
+  -- Unique index for a FK(`fk_stock_trades_transaction) is needed, or mysql creates one itself.
+  KEY `idx_stock_trades_txn_user_date` (`transaction_id`, `user_id`, `trade_date`),
+  -- CASCADE is required to allow trade_date edits.
+  CONSTRAINT `fk_stock_trades_transaction` 
+    FOREIGN KEY (`transaction_id`, `user_id`, `trade_date`)
+    REFERENCES `transactions` (`id`, `user_id`, `trade_date`)
+    ON UPDATE CASCADE,
   CONSTRAINT `chk_stock_trades_exchange` CHECK (`exchange` IN ('NSE', 'BSE')),
   CONSTRAINT `chk_stock_trades_order_id` CHECK (`exchange_order_id` REGEXP '^[A-Za-z0-9]+$')
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

@@ -2,6 +2,7 @@ package domain
 
 import (
 	"coderchirag/folio-tracker/lib/apperr"
+	"database/sql/driver"
 	"errors"
 	"regexp"
 	"strings"
@@ -12,6 +13,14 @@ import (
 const listingSymbolMaxLen = 32 // VARCHAR(32) ascii
 
 type Exchange string
+
+func (e Exchange) Value() (driver.Value, error) {
+	return string(e), nil
+}
+
+func (e Exchange) String() string {
+	return string(e)
+}
 
 const (
 	ExchangeNSE Exchange = "NSE"
@@ -33,24 +42,30 @@ var (
 	ErrListingSymbolRequired     = errors.New("symbol is required")
 	ErrListingSymbolTooLong      = errors.New("symbol must be at most 32 characters")
 	ErrListingSymbolInvalid      = errors.New("symbol may contain only A-Z, 0-9, '-', '&' and '_'")
+	ErrSymbolRecencyRequired     = errors.New("symbol recency date is required")
+
+	ErrDuplicateExchangeSymbol       = errors.New("duplicate combination of exchange and symbol")
+	ErrDuplicateInstrumentIDExchange = errors.New("duplicate combination of instrument_id and exchange")
 )
 
 // InstrumentListing is one exchange listing of an exchange-traded instrument.
 // BSE listings carry the numeric scrip code as the symbol.
 type InstrumentListing struct {
-	ID           ID
-	InstrumentID ID
-	Exchange     Exchange
-	Symbol       string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID            ID
+	InstrumentID  ID
+	Exchange      Exchange
+	Symbol        string
+	SymbolRecency time.Time
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 type InstrumentListingParams struct {
-	Instrument *Instrument
-	AssetType  AssetType // the instrument's asset type, from the lookup registry
-	Exchange   Exchange
-	Symbol     string
+	Instrument    *Instrument
+	AssetType     AssetType // the instrument's asset type, from the lookup registry
+	Exchange      Exchange
+	Symbol        string
+	SymbolRecency time.Time
 }
 
 var symbolPattern = regexp.MustCompile(`^[A-Z0-9&_-]+$`)
@@ -65,10 +80,11 @@ func NewInstrumentListing(p *InstrumentListingParams) (*InstrumentListing, error
 	}
 
 	l := &InstrumentListing{
-		ID:           NewID(),
-		InstrumentID: p.Instrument.ID,
-		Exchange:     Exchange(strings.ToUpper(strings.TrimSpace(string(p.Exchange)))),
-		Symbol:       strings.ToUpper(strings.TrimSpace(p.Symbol)),
+		ID:            NewID(),
+		InstrumentID:  p.Instrument.ID,
+		Exchange:      Exchange(strings.ToUpper(strings.TrimSpace(string(p.Exchange)))),
+		Symbol:        strings.ToUpper(strings.TrimSpace(p.Symbol)),
+		SymbolRecency: p.SymbolRecency,
 	}
 	if err := l.Validate(p.Instrument, p.AssetType); err != nil {
 		return nil, err
@@ -95,14 +111,35 @@ func (l *InstrumentListing) Validate(inst *Instrument, at AssetType) error {
 		errs.Add("exchange", ErrListingExchangeInvalid)
 	}
 
-	switch {
-	case l.Symbol == "":
-		errs.Add("symbol", ErrListingSymbolRequired)
-	case len(l.Symbol) > listingSymbolMaxLen:
-		errs.Add("symbol", ErrListingSymbolTooLong)
-	case !symbolPattern.MatchString(l.Symbol):
-		errs.Add("symbol", ErrListingSymbolInvalid)
+	if err := validateSymbol(l.Symbol); err != nil {
+		errs.Add("symbol", err)
+	}
+
+	if l.SymbolRecency.IsZero() {
+		errs.Add("symbolRecency", ErrSymbolRecencyRequired)
 	}
 
 	return errs.Err()
+}
+
+func validateSymbol(symbol string) error {
+	switch {
+	case symbol == "":
+		return ErrListingSymbolRequired
+	case len(symbol) > listingSymbolMaxLen:
+		return ErrListingSymbolTooLong
+	case !symbolPattern.MatchString(symbol):
+		return ErrListingSymbolInvalid
+	}
+	return nil
+}
+
+type ListingInstrument struct {
+	*Instrument
+	Listings []*InstrumentListing
+}
+
+type ListingInstrumentFilter struct {
+	ISINs      []string
+	AssetTypes []AssetTypeID
 }

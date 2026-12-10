@@ -1,11 +1,15 @@
 package db
 
 import (
+	"coderchirag/folio-tracker/lib/config"
 	"context"
 	"fmt"
+	"log/slog"
+	"net"
+	"os"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	"github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -42,6 +46,42 @@ func VerifyUTC(ctx context.Context, db *sqlx.DB) (TimezoneInfo, error) {
 			tz.SessionTimeZone, tz.Now.Format(time.RFC3339Nano), tz.UTCNow.Format(time.RFC3339Nano))
 	}
 	return tz, nil
+}
+
+func EnsureDB(cfg *config.Config) *sqlx.DB {
+	dsn := (&mysql.Config{
+		User:                 cfg.DbFolioUser,
+		Passwd:               cfg.DbFolioPassword,
+		Net:                  "tcp",
+		Addr:                 net.JoinHostPort(cfg.DbHost, cfg.DbPort),
+		DBName:               cfg.DbName,
+		ParseTime:            true,
+		Loc:                  time.UTC,
+		Params:               map[string]string{"time_zone": "'+00:00'"},
+		AllowNativePasswords: true,
+	}).FormatDSN()
+	sqlDB, err := Connect(dsn, cfg.DbPoolSize)
+	if err != nil {
+		slog.Error("open db connection", "err", err)
+		os.Exit(1)
+	}
+	return sqlDB
+}
+
+func VerifyDB(sqlDB *sqlx.DB) {
+	tz, err := VerifyUTC(context.Background(), sqlDB)
+	if err != nil {
+		slog.Error("verify db utc", "err", err)
+		os.Exit(1)
+	}
+
+	slog.Info(fmt.Sprintf("mysql time_zone=%s now=%s utc=%s",
+		tz.SessionTimeZone, tz.Now.Format(time.RFC3339Nano), tz.UTCNow.Format(time.RFC3339Nano)))
+
+	if err := sqlDB.Ping(); err != nil {
+		slog.Error("ping db connection", "err", err)
+		os.Exit(1)
+	}
 }
 
 // WithTx runs fn in a transaction: commit if fn returns nil, otherwise roll back.

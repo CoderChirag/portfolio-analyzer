@@ -27,6 +27,7 @@ type jobsTable struct {
 	MaxAttempts mysql.ColumnInteger
 	AvailableAt mysql.ColumnTimestamp
 	LockedBy    mysql.ColumnString
+	ClaimSeq    mysql.ColumnInteger
 	LastError   mysql.ColumnString
 	FinishedAt  mysql.ColumnTimestamp
 	CreatedAt   mysql.ColumnTimestamp
@@ -82,13 +83,14 @@ func newJobsTableImpl(schemaName, tableName, alias string) jobsTable {
 		MaxAttemptsColumn = mysql.IntegerColumn("max_attempts")
 		AvailableAtColumn = mysql.TimestampColumn("available_at")
 		LockedByColumn    = mysql.StringColumn("locked_by")
+		ClaimSeqColumn    = mysql.IntegerColumn("claim_seq")
 		LastErrorColumn   = mysql.StringColumn("last_error")
 		FinishedAtColumn  = mysql.TimestampColumn("finished_at")
 		CreatedAtColumn   = mysql.TimestampColumn("created_at")
 		UpdatedAtColumn   = mysql.TimestampColumn("updated_at")
-		allColumns        = mysql.ColumnList{IDColumn, JobTypeColumn, PayloadColumn, DedupeKeyColumn, UserIDColumn, StatusColumn, AttemptsColumn, MaxAttemptsColumn, AvailableAtColumn, LockedByColumn, LastErrorColumn, FinishedAtColumn, CreatedAtColumn, UpdatedAtColumn}
-		mutableColumns    = mysql.ColumnList{JobTypeColumn, PayloadColumn, DedupeKeyColumn, UserIDColumn, StatusColumn, AttemptsColumn, MaxAttemptsColumn, AvailableAtColumn, LockedByColumn, LastErrorColumn, FinishedAtColumn, CreatedAtColumn, UpdatedAtColumn}
-		defaultColumns    = mysql.ColumnList{AttemptsColumn, MaxAttemptsColumn, CreatedAtColumn, UpdatedAtColumn}
+		allColumns        = mysql.ColumnList{IDColumn, JobTypeColumn, PayloadColumn, DedupeKeyColumn, UserIDColumn, StatusColumn, AttemptsColumn, MaxAttemptsColumn, AvailableAtColumn, LockedByColumn, ClaimSeqColumn, LastErrorColumn, FinishedAtColumn, CreatedAtColumn, UpdatedAtColumn}
+		mutableColumns    = mysql.ColumnList{JobTypeColumn, PayloadColumn, DedupeKeyColumn, UserIDColumn, StatusColumn, AttemptsColumn, MaxAttemptsColumn, AvailableAtColumn, LockedByColumn, ClaimSeqColumn, LastErrorColumn, FinishedAtColumn, CreatedAtColumn, UpdatedAtColumn}
+		defaultColumns    = mysql.ColumnList{AttemptsColumn, MaxAttemptsColumn, ClaimSeqColumn, CreatedAtColumn, UpdatedAtColumn}
 	)
 
 	return jobsTable{
@@ -105,6 +107,7 @@ func newJobsTableImpl(schemaName, tableName, alias string) jobsTable {
 		MaxAttempts: MaxAttemptsColumn,
 		AvailableAt: AvailableAtColumn,
 		LockedBy:    LockedByColumn,
+		ClaimSeq:    ClaimSeqColumn,
 		LastError:   LastErrorColumn,
 		FinishedAt:  FinishedAtColumn,
 		CreatedAt:   CreatedAtColumn,

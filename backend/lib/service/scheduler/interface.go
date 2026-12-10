@@ -8,14 +8,18 @@ import (
 
 type Handler interface {
 	Handle(ctx context.Context, job *domain.Job) error
-	RecordFailures(ctx context.Context, jobs []*domain.Job) error
+	Fail(ctx context.Context, job *domain.Job, cause error) error
+	FailReaped(ctx context.Context, job *domain.Job, cause error) error
 }
 
 type JobRepo interface {
+	// Claim locks and leases up to p.Limit due jobs of p.Type.
+	// It must run inside a transaction, or the FOR UPDATE locks are released immediately.
 	Claim(ctx context.Context, p *domain.JobClaim) ([]*domain.Job, error)
 	Release(ctx context.Context, j *domain.Job) error
 	ReQueue(ctx context.Context, j *domain.Job, delay time.Duration, cause string) error
-	Fail(ctx context.Context, j *domain.Job, cause string) error
+	// ReapExpired locks expired jobs to requeue/fail them
+	// It must run inside a transaction, or the FOR UPDATE locks are released immediately.
 	ReapExpired(ctx context.Context, types []domain.JobType, limit int) (requeued []*domain.Job, failed []*domain.Job, err error)
 }
 

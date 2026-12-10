@@ -21,7 +21,6 @@ type Scheduler struct {
 	workerID       string
 	minPoll        time.Duration
 	maxPoll        time.Duration
-	shutdownGrace  time.Duration
 	releaseTimeout time.Duration
 	reapInterval   time.Duration
 	reapLimit      int
@@ -35,7 +34,6 @@ func New(p *SchedulerParams) (*Scheduler, error) {
 		workerID:       p.WorkerID,
 		minPoll:        p.MinPoll,
 		maxPoll:        p.MaxPoll,
-		shutdownGrace:  p.ShutdownGrace,
 		releaseTimeout: p.ReleaseTimeout,
 		reapInterval:   p.ReapInterval,
 		reapLimit:      p.ReapLimit,
@@ -56,35 +54,38 @@ func (s *Scheduler) Validate() error {
 	m := map[domain.JobType]bool{}
 	for i, q := range s.queues {
 		if q == nil {
-			errs.Add(fmt.Sprintf("queue[%d]", i), ErrNilQueue)
+			errs.Add(fmt.Sprintf("Scheduler.queues[%d]", i), ErrNilQueue)
 			continue
 		}
 		if !q.Type.IsValid() {
-			errs.Add(fmt.Sprintf("queue[%d].Type", i), fmt.Errorf("%w: %s", domain.ErrJobTypeInvalid, string(q.Type)))
+			errs.Add(fmt.Sprintf("Queue %s.Type", q.Name), fmt.Errorf("%w: %s", domain.ErrJobTypeInvalid, string(q.Type)))
 		}
 		if m[q.Type] {
-			errs.Add(fmt.Sprintf("queue[%d].Type", i), fmt.Errorf("%w: %s", ErrDuplicateJobType, string(q.Type)))
+			errs.Add(fmt.Sprintf("Queue %s.Type", q.Name), fmt.Errorf("%w: %s", ErrDuplicateJobType, string(q.Type)))
 		} else {
 			m[q.Type] = true
 		}
 
 		if q.Handler == nil {
-			errs.Add(fmt.Sprintf("queue[%d].Handler", i), ErrNilHandler)
+			errs.Add(fmt.Sprintf("Queue %s.Handler", q.Name), ErrNilHandler)
 		}
 		if q.Concurrency <= 0 {
-			errs.Add(fmt.Sprintf("queue[%d].Concurrency", i), fmt.Errorf("%w: %d", ErrConcurrencyInvalid, q.Concurrency))
+			errs.Add(fmt.Sprintf("Queue %s.Concurrency", q.Name), fmt.Errorf("%w: %d", ErrConcurrencyInvalid, q.Concurrency))
 		}
 		if q.Lease <= 0 {
-			errs.Add(fmt.Sprintf("queue[%d].Lease", i), ErrLeaseInvalid)
+			errs.Add(fmt.Sprintf("Queue %s.Lease", q.Name), ErrLeaseInvalid)
 		}
 		if q.LeaseMargin <= 0 || q.Lease < 2*q.LeaseMargin {
-			errs.Add(fmt.Sprintf("queue[%d].LeaseMargin", i), ErrLeaseMarginInvalid)
+			errs.Add(fmt.Sprintf("Queue %s.LeaseMargin", q.Name), ErrLeaseMarginInvalid)
 		}
 		if q.MinRetry <= 0 {
-			errs.Add(fmt.Sprintf("queue[%d].MinRetry", i), ErrMinRetryInvalid)
+			errs.Add(fmt.Sprintf("Queue %s.MinRetry", q.Name), ErrMinRetryInvalid)
 		}
 		if q.MaxRetry < q.MinRetry {
-			errs.Add(fmt.Sprintf("queue[%d].MaxRetry", i), ErrMaxRetryInvalid)
+			errs.Add(fmt.Sprintf("Queue %s.MaxRetry", q.Name), ErrMaxRetryInvalid)
+		}
+		if q.ShutdownGrace < 0 {
+			errs.Add(fmt.Sprintf("Queue %s.ShutdownGrace", q.Name), ErrShutdownGraceInvalid)
 		}
 	}
 
@@ -103,9 +104,6 @@ func (s *Scheduler) Validate() error {
 	if s.maxPoll < s.minPoll {
 		errs.Add("MaxPoll", ErrMaxPollInvalid)
 	}
-	if s.shutdownGrace <= 0 {
-		errs.Add("ShutdownGrace", ErrShutdownGraceInvalid)
-	}
 	if s.releaseTimeout <= 0 {
 		errs.Add("ReleaseTimeout", ErrReleaseTimeoutInvalid)
 	}
@@ -121,32 +119,25 @@ func (s *Scheduler) Validate() error {
 
 // Run blocks until ctx is cancelled and every in-flight job is cancelled or finished.
 func (s *Scheduler) Run(ctx context.Context) {
-	jobsCtx, cancelJobs := context.WithCancel(context.WithoutCancel(ctx))
-	defer cancelJobs()
-	stopGrace := context.AfterFunc(ctx, func() {
-		time.AfterFunc(s.shutdownGrace, cancelJobs)
-	})
-	defer stopGrace()
-
 	var wg sync.WaitGroup
 	for _, q := range s.queues {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s.runQueue(ctx, jobsCtx, q)
+			s.runQueue(ctx, q)
 		}()
 	}
 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		s.reapLoop(ctx, jobsCtx)
+		s.reapLoop(ctx)
 	}()
 
 	wg.Wait() // bounded by shutdownGrace + releaseTimeout
 }
 
-func (s *Scheduler) runQueue(ctx context.Context, jobsCtx context.Context, q *Queue) {
+func (s *Scheduler) runQueue(ctx context.Context, q *Queue) {
 	slots := make(chan struct{}, q.Concurrency)
 	freed := make(chan struct{}, 1) // capacity 1, so repeated signals collapse into one
 
@@ -160,7 +151,7 @@ func (s *Scheduler) runQueue(ctx context.Context, jobsCtx context.Context, q *Qu
 			claimStart := time.Now()
 			jobs, err := s.claim(ctx, q, free)
 			if err != nil && ctx.Err() == nil {
-				slog.Error("claim failed", "type", q.Type, "err", err)
+				slog.Error("claim failed", "type", fmt.Sprintf("%sQueue", q.Name), "err", err)
 			}
 
 			for _, job := range jobs {
@@ -175,7 +166,18 @@ func (s *Scheduler) runQueue(ctx context.Context, jobsCtx context.Context, q *Qu
 						default:
 						}
 					}()
-					s.runJob(jobsCtx, q, job, claimStart)
+
+					jobctx, jobCancel, stopGrace := s.getJobctx(ctx, q.ShutdownGrace)
+					defer func() {
+						if jobCancel != nil {
+							jobCancel()
+						}
+						if stopGrace != nil {
+							stopGrace()
+						}
+					}()
+
+					s.runJob(jobctx, q, job, claimStart)
 				}()
 			}
 
@@ -214,24 +216,37 @@ func (s *Scheduler) claim(ctx context.Context, q *Queue, n int) ([]*domain.Job, 
 		})
 		return err // jobs is reassigned on each attempt, so a transactor retry starts clean
 	}, "scheduler.claim")
+
+	ids := make([]string, len(jobs))
+	for i, j := range jobs {
+		ids[i] = j.ID.String()
+	}
+	if len(ids) > 0 {
+		slog.Info(
+			"claimed jobs",
+			"type", fmt.Sprintf("%sQueue", q.Name),
+			"jobIDs", strings.Join(ids, ", "),
+		)
+	}
+
 	return jobs, err
 }
 
-func (s *Scheduler) runJob(jobsCtx context.Context, q *Queue, j *domain.Job, claimStart time.Time) {
-	jctx, cancel := context.WithDeadline(jobsCtx, claimStart.Add(q.Lease-q.LeaseMargin))
+func (s *Scheduler) runJob(jobctx context.Context, q *Queue, j *domain.Job, claimStart time.Time) {
+	jctx, cancel := context.WithDeadline(jobctx, claimStart.Add(q.Lease-q.LeaseMargin))
 	defer cancel()
 
 	err := s.safeHandle(jctx, q, j)
 
 	// canceled from the parent (shutdown) before any deadline fired
 	stopped := errors.Is(jctx.Err(), context.Canceled)
-	fctx, fcancel := context.WithTimeout(context.WithoutCancel(jobsCtx), s.releaseTimeout)
+	fctx, fcancel := context.WithTimeout(context.WithoutCancel(jobctx), s.releaseTimeout)
 	defer fcancel()
 
 	if ferr := s.finish(fctx, q, j, err, stopped); ferr != nil {
 		slog.Error(
 			"finish failed",
-			"type", q.Type,
+			"type", fmt.Sprintf("%sQueue", q.Name),
 			"jobID", j.ID.String(),
 			"attempt", j.Attempts,
 			"err", ferr,
@@ -244,7 +259,7 @@ func (s *Scheduler) safeHandle(jctx context.Context, q *Queue, j *domain.Job) er
 		defer func() {
 			if p := recover(); p != nil {
 				err = fmt.Errorf("panic: %v", p) // one bad job must not crash the process
-				slog.Error("panic during Handle", "type", q.Type, "jobID", j.ID.String(), "stack", string(debug.Stack()))
+				slog.Error("panic during Handle", "type", fmt.Sprintf("%sQueue", q.Name), "jobID", j.ID.String(), err, "err", "stack", string(debug.Stack()))
 			}
 		}()
 		return q.Handler.Handle(jctx, j)
@@ -259,7 +274,7 @@ func (s *Scheduler) finish(fctx context.Context, q *Queue, j *domain.Job, err er
 	case errors.Is(err, domain.ErrLeaseLost):
 		slog.Warn(
 			"lease lost",
-			"type", q.Type,
+			"type", fmt.Sprintf("%sQueue", q.Name),
 			"jobID", j.ID.String(),
 		)
 		return nil
@@ -267,14 +282,14 @@ func (s *Scheduler) finish(fctx context.Context, q *Queue, j *domain.Job, err er
 		// Shutdown interrupted the job before its deadline: requeue it without counting the attempt.
 		slog.Info(
 			"shutdown event: releasing job",
-			"type", q.Type,
+			"type", fmt.Sprintf("%sQueue", q.Name),
 			"jobID", j.ID.String(),
 		)
 		return s.jobs.Release(fctx, j)
 	case j.CanRetry() && !errors.Is(err, apperr.ErrPermanent):
 		slog.Warn(
 			"job failed, re-queueing",
-			"type", q.Type,
+			"type", fmt.Sprintf("%sQueue", q.Name),
 			"jobID", j.ID.String(),
 			"attempt", j.Attempts,
 			"err", err,
@@ -288,19 +303,29 @@ func (s *Scheduler) finish(fctx context.Context, q *Queue, j *domain.Job, err er
 	default:
 		slog.Error(
 			"job failed, marking as permanently failed",
-			"type", q.Type,
+			"type", fmt.Sprintf("%sQueue", q.Name),
 			"jobID", j.ID.String(),
 			"attempt", j.Attempts,
 			"err", err,
 		)
-		if err := s.jobs.Fail(fctx, j, err.Error()); err != nil {
-			return err
+		if e := q.Handler.Fail(fctx, j, err); e != nil {
+			if errors.Is(e, domain.ErrLeaseLost) {
+				slog.Warn(
+					"finish: handler.Fail failed with ErrLeaseLost",
+					"name",
+					q.Name,
+					"jobID",
+					j.ID.String(),
+				)
+				return nil
+			}
+			return e
 		}
-		return s.recordFailures(fctx, q, []*domain.Job{j})
+		return nil
 	}
 }
 
-func (s *Scheduler) reapLoop(ctx context.Context, jobsCtx context.Context) {
+func (s *Scheduler) reapLoop(ctx context.Context) {
 	t := time.NewTimer(0) // reap immediately at startup, to recover jobs left by a crash
 	defer t.Stop()
 
@@ -340,35 +365,46 @@ func (s *Scheduler) reapLoop(ctx context.Context, jobsCtx context.Context) {
 				m[j.Type] = append(m[j.Type], j)
 			}
 
-			slog.Warn("jobs failed after lease expiry on final attempt", "type", "ReapLoop", "ids", strings.Join(ids, ", "))
+			slog.Warn("failing jobs due to lease expiry on final attempt", "type", "ReapLoop", "ids", strings.Join(ids, ", "))
 
 			var wg sync.WaitGroup
-			fctx, fcancel := context.WithTimeout(jobsCtx, s.releaseTimeout)
 			for _, q := range s.queues {
 				if jobs, exists := m[q.Type]; exists {
 					wg.Add(1)
 					go func() {
-						defer wg.Done()
-						if err := s.recordFailures(fctx, q, jobs); err != nil {
-							ids := make([]string, len(jobs))
-							for i, j := range jobs {
-								ids[i] = j.ID.String()
+						defer func() {
+							if p := recover(); p != nil {
+								err := fmt.Errorf("panic: %v", p) // one bad job must not crash the process
+								slog.Error("panic during Handle", "type", "reapLoop", "err", err, "stack", string(debug.Stack()))
 							}
-							slog.Error(
-								"record failures",
-								"type",
-								q.Type,
-								"ids",
-								strings.Join(ids, ", "),
-								"err",
-								err,
-							)
+						}()
+						defer wg.Done()
+						jobctx, jobCancel, stopGrace := s.getJobctx(ctx, q.ShutdownGrace)
+						defer func() {
+							if jobCancel != nil {
+								jobCancel()
+							}
+							if stopGrace != nil {
+								stopGrace()
+							}
+						}()
+
+						fctx, fcancel := context.WithTimeout(jobctx, s.releaseTimeout)
+						defer fcancel()
+						for _, j := range jobs {
+							if err := q.Handler.FailReaped(fctx, j, domain.ErrLeaseExpired); err != nil {
+								slog.Error(
+									"failed to fail lease expired job, would be retried later",
+									"type", fmt.Sprintf("%sQueue", q.Name),
+									"jobID", j.ID.String(),
+									"err", err,
+								)
+							}
 						}
 					}()
 				}
 			}
 			wg.Wait()
-			fcancel()
 		}
 
 		if len(requeued)+len(failed) == s.reapLimit {
@@ -379,22 +415,13 @@ func (s *Scheduler) reapLoop(ctx context.Context, jobsCtx context.Context) {
 	}
 }
 
-func (s *Scheduler) recordFailures(fctx context.Context, q *Queue, jobs []*domain.Job) error {
-	return func() (err error) {
-		defer func() {
-			if p := recover(); p != nil {
-				err = fmt.Errorf("panic: %v", p)
-				slog.Error(
-					"panic",
-					"type",
-					q.Type,
-					"method",
-					"RecordFailures",
-					"stack",
-					string(debug.Stack()),
-				)
-			}
-		}()
-		return q.Handler.RecordFailures(fctx, jobs)
-	}()
+func (s *Scheduler) getJobctx(ctx context.Context, shutdownGrace time.Duration) (jobctx context.Context, jobCancel context.CancelFunc, stopGrace func() bool) {
+	if shutdownGrace > 0 {
+		jobctx, jobCancel = context.WithCancel(context.WithoutCancel(ctx))
+		stopGrace = context.AfterFunc(ctx, func() {
+			time.AfterFunc(shutdownGrace, jobCancel)
+		})
+		return jobctx, jobCancel, stopGrace
+	}
+	return ctx, nil, nil
 }
