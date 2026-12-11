@@ -36,7 +36,7 @@ func Main() {
 
 	repository.UseSchema("")
 
-	repos := getRepos(sqlDB, db.SystemClock)
+	repos := getRepos(sqlDB)
 	registry := getRegistries(ctx, repos)
 
 	services := getServices(sqlDB, registry, repos)

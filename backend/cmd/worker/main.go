@@ -31,7 +31,7 @@ func Main() {
 
 	repository.UseSchema("")
 
-	repos := getRepos(sqlDB, db.SystemClock)
+	repos := getRepos(sqlDB)
 	reg := getRegistries(ctx, repos)
 	handlers := getHandlers(sqlDB, reg, repos)
 

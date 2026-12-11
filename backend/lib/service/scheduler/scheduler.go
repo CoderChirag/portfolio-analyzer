@@ -259,7 +259,7 @@ func (s *Scheduler) safeHandle(jctx context.Context, q *Queue, j *domain.Job) er
 		defer func() {
 			if p := recover(); p != nil {
 				err = fmt.Errorf("panic: %v", p) // one bad job must not crash the process
-				slog.Error("panic during Handle", "type", fmt.Sprintf("%sQueue", q.Name), "jobID", j.ID.String(), err, "err", "stack", string(debug.Stack()))
+				slog.Error("panic during Handle", "type", fmt.Sprintf("%sQueue", q.Name), "jobID", j.ID.String(), "err", err, "stack", string(debug.Stack()))
 			}
 		}()
 		return q.Handler.Handle(jctx, j)
@@ -285,7 +285,21 @@ func (s *Scheduler) finish(fctx context.Context, q *Queue, j *domain.Job, err er
 			"type", fmt.Sprintf("%sQueue", q.Name),
 			"jobID", j.ID.String(),
 		)
-		return s.jobs.Release(fctx, j)
+		var updatedJob *domain.Job
+		if err := s.tx.WithinTx(fctx, func(ctx context.Context, r *TxRepos) error {
+			var e error
+			updatedJob, e = r.Jobs.Release(ctx, j)
+			if e != nil {
+				return fmt.Errorf("release job: %w", e)
+			}
+			return nil
+		}, fmt.Sprintf("release_job_%s", j.ID.String())); err != nil {
+			return err
+		}
+		if updatedJob != nil && j != nil {
+			*j = *updatedJob
+		}
+		return nil
 	case j.CanRetry() && !errors.Is(err, apperr.ErrPermanent):
 		slog.Warn(
 			"job failed, re-queueing",
@@ -294,12 +308,26 @@ func (s *Scheduler) finish(fctx context.Context, q *Queue, j *domain.Job, err er
 			"attempt", j.Attempts,
 			"err", err,
 		)
-		return s.jobs.ReQueue(
-			fctx,
-			j,
-			utils.Backoff(q.MinRetry, q.MaxRetry, j.Attempts),
-			err.Error(),
-		)
+		var updatedJob *domain.Job
+		if err := s.tx.WithinTx(fctx, func(ctx context.Context, r *TxRepos) error {
+			var e error
+			updatedJob, e = r.Jobs.ReQueue(
+				ctx,
+				j,
+				utils.Backoff(q.MinRetry, q.MaxRetry, j.Attempts),
+				err.Error(),
+			)
+			if e != nil {
+				return fmt.Errorf("requeue job: %w", e)
+			}
+			return nil
+		}, fmt.Sprintf("requeue_job_%s", j.ID.String())); err != nil {
+			return err
+		}
+		if updatedJob != nil && j != nil {
+			*j = *updatedJob
+		}
+		return nil
 	default:
 		slog.Error(
 			"job failed, marking as permanently failed",

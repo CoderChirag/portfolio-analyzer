@@ -32,21 +32,18 @@ var instrumentListingUniqueKeys = map[string]dberr.UniqueKeyField{
 }
 
 type Instrument struct {
-	db  db.DBTX
-	now db.Clock
+	db db.DBTX
 }
 
-func New(db db.DBTX, now db.Clock) *Instrument {
+func New(db db.DBTX) *Instrument {
 	return &Instrument{
-		db:  db,
-		now: now,
+		db: db,
 	}
 }
 
 func (r *Instrument) WithTx(tx db.DBTX) *Instrument {
 	return &Instrument{
-		db:  tx,
-		now: r.now,
+		db: tx,
 	}
 }
 
@@ -93,7 +90,7 @@ func (r *Instrument) GetManyWithListings(ctx context.Context, filter *domain.Lis
 		table.InstrumentListings.ID,
 	)
 
-	repository.LogQuery(ctx, fmt.Sprintf("%s.%s", logPrefix, getWithListingsLogPrefix), q)
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:query", logPrefix, getWithListingsLogPrefix), q)
 
 	var rows []*struct {
 		*model.Instruments
@@ -117,12 +114,12 @@ func (r *Instrument) GetManyWithListings(ctx context.Context, filter *domain.Lis
 }
 
 // Handles duplicates automatically, and returns the inserted / exisiting values
+// Should be called inside txn.
 func (r *Instrument) InsertManyStocks(ctx context.Context, insts []*domain.Instrument, assetTypesMap map[domain.AssetTypeID]domain.AssetType) ([]*domain.Instrument, error) {
 	if len(insts) == 0 {
 		return []*domain.Instrument{}, nil
 	}
 
-	now := r.now()
 	isins := []mysqldialect.Expression{}
 	rows := make([]*model.Instruments, len(insts))
 	for i, inst := range insts {
@@ -130,18 +127,20 @@ func (r *Instrument) InsertManyStocks(ctx context.Context, insts []*domain.Instr
 		if !inst.IsStock(at) {
 			var ve apperr.ValidationError
 			ve.Add("asset_type", ErrInvalidStockType)
-			return nil, fmt.Errorf("%s.%s: %w", logPrefix, insertManyStocksLogPrefix, ve)
+			return nil, fmt.Errorf("%s.%s: validate: %w", logPrefix, insertManyStocksLogPrefix, ve)
 		}
 		if err := inst.Validate(at); err != nil {
-			return nil, fmt.Errorf("%s.%s: %w", logPrefix, insertManyStocksLogPrefix, err)
+			return nil, fmt.Errorf("%s.%s: validate: %w", logPrefix, insertManyStocksLogPrefix, err)
 		}
 		rows[i] = toInstrumentModel(inst)
-		rows[i].CreatedAt, rows[i].UpdatedAt = now, now
 		isins = append(isins, mysqldialect.String(inst.ISIN))
 	}
 
 	q1 := table.Instruments.
-		INSERT(table.Instruments.AllColumns).MODELS(rows).
+		INSERT(table.Instruments.AllColumns.Except(
+			table.Instruments.CreatedAt,
+			table.Instruments.UpdatedAt,
+		)).MODELS(rows).
 		ON_DUPLICATE_KEY_UPDATE(table.Instruments.ID.SET(table.Instruments.ID))
 	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:insert", logPrefix, insertManyStocksLogPrefix), q1)
 
@@ -168,42 +167,51 @@ func (r *Instrument) InsertManyStocks(ctx context.Context, insts []*domain.Instr
 	return out, nil
 }
 
-func (r *Instrument) InsertListing(ctx context.Context, listing *domain.InstrumentListing, inst *domain.Instrument, at domain.AssetType) error {
+// Should be called inside txn.
+func (r *Instrument) InsertListing(ctx context.Context, listing *domain.InstrumentListing, inst *domain.Instrument, at domain.AssetType) (*domain.InstrumentListing, error) {
 	if err := listing.Validate(inst, at); err != nil {
-		return fmt.Errorf("%s.%s: %w", logPrefix, insertListingLogPrefix, err)
+		return nil, fmt.Errorf("%s.%s: validate: %w", logPrefix, insertListingLogPrefix, err)
 	}
 
-	now := r.now()
 	row := toInstrumentListingModel(listing)
-	row.CreatedAt, row.UpdatedAt = now, now
-
 	q := table.InstrumentListings.
-		INSERT(table.InstrumentListings.AllColumns).MODEL(row)
-	repository.LogQuery(ctx, fmt.Sprintf("%s.%s", logPrefix, insertListingLogPrefix), q)
+		INSERT(table.InstrumentListings.AllColumns.Except(
+			table.InstrumentListings.CreatedAt,
+			table.InstrumentListings.UpdatedAt,
+		)).MODEL(row)
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:insert", logPrefix, insertListingLogPrefix), q)
 
 	if _, err := q.ExecContext(ctx, r.db); err != nil {
-		return fmt.Errorf("%s.%s: insert listing: %w", logPrefix, insertListingLogPrefix, dberr.MapWriteError(err, instrumentListingUniqueKeys))
+		return nil, fmt.Errorf("%s.%s: insert listing: %w", logPrefix, insertListingLogPrefix, dberr.MapWriteError(err, instrumentListingUniqueKeys))
 	}
 
-	listing.CreatedAt, listing.UpdatedAt = now, now
-	return nil
+	q2 := table.InstrumentListings.SELECT(
+		table.InstrumentListings.AllColumns,
+	).FROM(table.InstrumentListings).WHERE(
+		table.InstrumentListings.ID.EQ(mysqldialect.Blob(listing.ID.Binary())),
+	)
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:reload", logPrefix, insertListingLogPrefix), q2)
+
+	var reloaded model.InstrumentListings
+	if err := q2.QueryContext(ctx, r.db, &reloaded); err != nil {
+		return nil, fmt.Errorf("%s.%s: reload: %w", logPrefix, insertListingLogPrefix, dberr.MapError(err))
+	}
+
+	return toInstrumentListingDomain(&reloaded), nil
 }
 
-func (r *Instrument) UpdateListingSymbol(ctx context.Context, listing *domain.InstrumentListing, inst *domain.Instrument, at domain.AssetType) error {
+// Should be called inside txn.
+func (r *Instrument) UpdateListingSymbol(ctx context.Context, listing *domain.InstrumentListing, inst *domain.Instrument, at domain.AssetType) (*domain.InstrumentListing, error) {
 	if err := listing.Validate(inst, at); err != nil {
-		return fmt.Errorf("%s.%s: %w", logPrefix, updateListingSymbolLogPrefix, err)
+		return nil, fmt.Errorf("%s.%s: validate: %w", logPrefix, updateListingSymbolLogPrefix, err)
 	}
 
-	now := r.now()
 	row := toInstrumentListingModel(listing)
-	row.UpdatedAt = now
-
 	q := table.InstrumentListings.
 		UPDATE().
 		SET(
 			table.InstrumentListings.Symbol.SET(mysqldialect.String(row.Symbol)),
 			table.InstrumentListings.SymbolRecency.SET(mysqldialect.TimestampT(row.SymbolRecency)),
-			table.InstrumentListings.UpdatedAt.SET(mysqldialect.TimestampT(row.UpdatedAt)),
 		).
 		WHERE(mysqldialect.AND(
 			table.InstrumentListings.ID.EQ(mysqldialect.Blob(row.ID.Binary())),
@@ -211,37 +219,36 @@ func (r *Instrument) UpdateListingSymbol(ctx context.Context, listing *domain.In
 			// this check ensures that symbol_recency can never go backwards
 			table.InstrumentListings.SymbolRecency.LT_EQ(mysqldialect.TimestampT(row.SymbolRecency)),
 		))
-	repository.LogQuery(ctx, fmt.Sprintf("%s.%s", logPrefix, updateListingSymbolLogPrefix), q)
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:update", logPrefix, updateListingSymbolLogPrefix), q)
 
 	res, err := q.ExecContext(ctx, r.db)
 	if err != nil {
-		return fmt.Errorf("%s.%s: update listing: %w", logPrefix, updateListingSymbolLogPrefix, dberr.MapWriteError(err, instrumentListingUniqueKeys))
+		return nil, fmt.Errorf("%s.%s: update listing: %w", logPrefix, updateListingSymbolLogPrefix, dberr.MapWriteError(err, instrumentListingUniqueKeys))
 	}
 
 	n, err := res.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("%s.%s: RowsAffected: %w", logPrefix, updateListingSymbolLogPrefix, dberr.MapError(err))
+		return nil, fmt.Errorf("%s.%s: rows_affected: %w", logPrefix, updateListingSymbolLogPrefix, dberr.MapError(err))
+	}
+
+	var cur model.InstrumentListings
+	q2 := table.InstrumentListings.
+		SELECT(table.InstrumentListings.AllColumns).
+		FROM(table.InstrumentListings).
+		WHERE(mysqldialect.AND(
+			table.InstrumentListings.ID.EQ(mysqldialect.Blob(listing.ID.Binary())),
+			table.InstrumentListings.InstrumentID.EQ(mysqldialect.Blob(inst.ID.Binary())),
+		))
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:reload", logPrefix, updateListingSymbolLogPrefix), q2)
+
+	if err := q2.QueryContext(ctx, r.db, &cur); err != nil {
+		return nil, fmt.Errorf("%s.%s: reload: %w", logPrefix, updateListingSymbolLogPrefix, dberr.MapError(err)) // ErrNotFound if row gone
 	}
 
 	if n == 0 {
-		// Either the row is gone or its symbol recency moved on; tell the two apart.
-		var cur model.InstrumentListings
-		q := table.InstrumentListings.
-			SELECT(table.InstrumentListings.SymbolRecency).
-			FROM(table.InstrumentListings).
-			WHERE(mysqldialect.AND(
-				table.InstrumentListings.ID.EQ(mysqldialect.Blob(listing.ID.Binary())),
-				table.InstrumentListings.InstrumentID.EQ(mysqldialect.Blob(inst.ID.Binary())),
-			))
-		repository.LogQuery(ctx, fmt.Sprintf("%s.%s:queryContext", logPrefix, updateListingSymbolLogPrefix), q)
-
-		if err := q.QueryContext(ctx, r.db, &cur); err != nil {
-			return fmt.Errorf("%s.%s: query context: %w", logPrefix, updateListingSymbolLogPrefix, dberr.MapError(err)) // ErrNotFound if row gone
-		}
-
-		return fmt.Errorf("%s.%s: %w", logPrefix, updateListingSymbolLogPrefix, apperr.ErrConflict)
+		// symbol recency moved on
+		return nil, fmt.Errorf("%s.%s: %w", logPrefix, updateListingSymbolLogPrefix, apperr.ErrConflict)
 	}
 
-	listing.UpdatedAt = now
-	return nil
+	return toInstrumentListingDomain(&cur), nil
 }

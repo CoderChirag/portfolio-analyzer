@@ -42,17 +42,17 @@ type handlersStore struct {
 	Imports *scheduler.Queue
 }
 
-func getRepos(db db.DBTX, clock db.Clock) *repoStore {
+func getRepos(db db.DBTX) *repoStore {
 	return &repoStore{
 		DataSource:      datasourcesrepo.New(db),
 		AssetType:       assettypesrepo.New(db),
 		TransactionType: transactiontypesrepo.New(db),
 
-		User:        usersrepo.New(db, clock),
-		Job:         jobsrepo.New(db, clock),
-		Import:      importsrepo.New(db, clock),
-		Instrument:  instrumentsrepo.New(db, clock),
-		Transaction: transactionsrepo.New(db, clock),
+		User:        usersrepo.New(db),
+		Job:         jobsrepo.New(db),
+		Import:      importsrepo.New(db),
+		Instrument:  instrumentsrepo.New(db),
+		Transaction: transactionsrepo.New(db),
 	}
 }
 
@@ -86,6 +86,15 @@ func getHandlers(sqlDB *sqlx.DB, reg *registry.Registry, repos *repoStore) *hand
 		Reg: &stocks.Registry{
 			AssetType: reg.AssetType(),
 		},
+		Tx: repository.NewTransactor(
+			sqlDB,
+			func(tx db.DBTX) *stocks.TxRepos {
+				return &stocks.TxRepos{
+					Instruments: repos.Instrument.WithTx(tx),
+				}
+			},
+			2, // maxRetries
+		),
 		BatchSize: &stocks.BatchSize{
 			MaxImportTxnBatchSize: 500,
 		},

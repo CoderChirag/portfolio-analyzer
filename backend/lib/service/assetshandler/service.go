@@ -62,15 +62,19 @@ func (s *AssetsHandler) Import(ctx context.Context, p *domain.ImportParams, cont
 		return nil, fmt.Errorf("%s.%s: new import_job: %s", logPrefix, importLogPrefix, err.Error())
 	}
 
+	var j *domain.Job
+	var i *domain.ImportWithFile
 	if err := s.transactor.WithinTx(ctx, func(ctx context.Context, r *TxRepos) error {
-		if err := r.Imports.Create(ctx, &domain.ImportWithFile{
+		i, err = r.Imports.Create(ctx, &domain.ImportWithFile{
 			Import: imp,
 			File:   impFile,
-		}); err != nil {
+		})
+		if err != nil {
 			return fmt.Errorf("import create: %w", err)
 		}
 
-		if err := r.Jobs.Create(ctx, impJob.Job); err != nil {
+		j, err = r.Jobs.Create(ctx, impJob.Job)
+		if err != nil {
 			// Unwapping error to make every error a 500 here
 			return fmt.Errorf("job create: %s", err.Error())
 		}
@@ -88,6 +92,15 @@ func (s *AssetsHandler) Import(ctx context.Context, p *domain.ImportParams, cont
 			return nil, fmt.Errorf("%s.%s: WithinTx: %w", logPrefix, importLogPrefix, err)
 		}
 		return nil, fmt.Errorf("%s.%s: WithinTx: %w", logPrefix, importLogPrefix, err)
+	}
+	if i != nil && i.Import != nil && imp != nil {
+		*imp = *(i.Import)
+	}
+	if i != nil && i.File != nil && impFile != nil {
+		*impFile = *(i.File)
+	}
+	if j != nil && impJob.Job != nil {
+		*(impJob.Job) = *j
 	}
 
 	return impJob, nil

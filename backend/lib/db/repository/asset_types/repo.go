@@ -14,9 +14,8 @@ import (
 )
 
 const (
-	logPrefix             = "repo:AssetType"
-	getAllPrefix          = "GetAll"
-	queryContextLogPrefix = "QueryContext"
+	logPrefix    = "repo:AssetType"
+	getAllPrefix = "GetAll"
 )
 
 type AssetType struct {
@@ -39,7 +38,7 @@ func (r *AssetType) GetAll(ctx context.Context) ([]domain.AssetType, error) {
 	var rows []model.AssetTypes
 	err := q.QueryContext(ctx, r.db, &rows)
 	if err != nil {
-		return nil, fmt.Errorf("%s.%s: %s: %w", logPrefix, getAllPrefix, queryContextLogPrefix, dberr.MapError(err))
+		return nil, fmt.Errorf("%s.%s: query: %w", logPrefix, getAllPrefix, dberr.MapError(err))
 	}
 
 	out := make([]domain.AssetType, len(rows))

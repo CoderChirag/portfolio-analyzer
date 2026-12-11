@@ -14,9 +14,8 @@ import (
 )
 
 const (
-	logPrefix             = "repo:DataSource"
-	getAllPrefix          = "GetAll"
-	queryContextLogPrefix = "QueryContext"
+	logPrefix    = "repo:DataSource"
+	getAllPrefix = "GetAll"
 )
 
 type DataSource struct {
@@ -39,7 +38,7 @@ func (r *DataSource) GetAll(ctx context.Context) ([]domain.DataSource, error) {
 	var rows []model.DataSources
 	err := q.QueryContext(ctx, r.db, &rows)
 	if err != nil {
-		return nil, fmt.Errorf("%s.%s: %s: %w", logPrefix, getAllPrefix, queryContextLogPrefix, dberr.MapError(err))
+		return nil, fmt.Errorf("%s.%s: query: %w", logPrefix, getAllPrefix, dberr.MapError(err))
 	}
 
 	out := make([]domain.DataSource, len(rows))

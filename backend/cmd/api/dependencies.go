@@ -51,17 +51,17 @@ type handlerStore struct {
 	Uploads  *httpuploadshandler.HTTPHandler
 }
 
-func getRepos(db db.DBTX, clock db.Clock) *repoStore {
+func getRepos(db db.DBTX) *repoStore {
 	return &repoStore{
 		DataSource:      datasourcesrepo.New(db),
 		AssetType:       assettypesrepo.New(db),
 		TransactionType: transactiontypesrepo.New(db),
 
-		User:        usersrepo.New(db, clock),
-		Import:      importsrepo.New(db, clock),
-		Job:         jobsrepo.New(db, clock),
-		Instrument:  instrumentsrepo.New(db, clock),
-		Transaction: transactionsrepo.New(db, clock),
+		User:        usersrepo.New(db),
+		Import:      importsrepo.New(db),
+		Job:         jobsrepo.New(db),
+		Instrument:  instrumentsrepo.New(db),
+		Transaction: transactionsrepo.New(db),
 	}
 }
 
@@ -95,6 +95,15 @@ func getServices(sqlDB *sqlx.DB, reg *registry.Registry, repos *repoStore) *svcS
 		Reg: &stocks.Registry{
 			AssetType: reg.AssetType(),
 		},
+		Tx: repository.NewTransactor(
+			sqlDB,
+			func(tx db.DBTX) *stocks.TxRepos {
+				return &stocks.TxRepos{
+					Instruments: repos.Instrument.WithTx(tx),
+				}
+			},
+			2, // maxRetries
+		),
 		BatchSize: &stocks.BatchSize{
 			MaxImportTxnBatchSize: 500,
 		},
@@ -123,7 +132,20 @@ func getServices(sqlDB *sqlx.DB, reg *registry.Registry, repos *repoStore) *svcS
 	)
 
 	return &svcStore{
-		Accounts:      accounts.New(repos.User),
+		Accounts: accounts.New(
+			&accounts.Repos{
+				Users: repos.User,
+			},
+			repository.NewTransactor(
+				sqlDB,
+				func(tx db.DBTX) *accounts.Repos {
+					return &accounts.Repos{
+						Users: repos.User.WithTx(tx),
+					}
+				},
+				2, // maxRetries
+			),
+		),
 		AssetsHandler: assetsHandler,
 
 		Stocks:      stocks,

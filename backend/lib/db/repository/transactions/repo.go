@@ -30,21 +30,18 @@ var stockTradeDetailsUniqueKeys = map[string]dberr.UniqueKeyField{
 }
 
 type Transaction struct {
-	db  db.DBTX
-	now db.Clock
+	db db.DBTX
 }
 
-func New(db db.DBTX, now db.Clock) *Transaction {
+func New(db db.DBTX) *Transaction {
 	return &Transaction{
-		db:  db,
-		now: now,
+		db: db,
 	}
 }
 
 func (r *Transaction) WithTx(tx db.DBTX) *Transaction {
 	return &Transaction{
-		db:  tx,
-		now: r.now,
+		db: tx,
 	}
 }
 
@@ -52,7 +49,7 @@ func (r *Transaction) GetManyStockTradeDetails(ctx context.Context, filter *doma
 	if filter.UserID.IsZero() {
 		var ve apperr.ValidationError
 		ve.Add("user_id", domain.ErrUserIDRequired)
-		return nil, fmt.Errorf("%s.%s: %w", logPrefix, getManyStockTradeDetailsLogPrefix, ve)
+		return nil, fmt.Errorf("%s.%s: validate: %w", logPrefix, getManyStockTradeDetailsLogPrefix, ve)
 	}
 
 	cond := mysqldialect.AND(
@@ -95,11 +92,11 @@ func (r *Transaction) GetManyStockTradeDetails(ctx context.Context, filter *doma
 		WHERE(cond).
 		ORDER_BY(table.StockTradeDetails.TransactionID)
 
-	repository.LogQuery(ctx, fmt.Sprintf("%s.%s", logPrefix, getManyStockTradeDetailsLogPrefix), q)
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:query", logPrefix, getManyStockTradeDetailsLogPrefix), q)
 
 	var rows []*model.StockTradeDetails
 	if err := q.QueryContext(ctx, r.db, &rows); err != nil {
-		return nil, fmt.Errorf("%s.%s: get txns with stock trade details: %w", logPrefix, getManyStockTradeDetailsLogPrefix, dberr.MapError(err))
+		return nil, fmt.Errorf("%s.%s: query: %w", logPrefix, getManyStockTradeDetailsLogPrefix, dberr.MapError(err))
 	}
 
 	out := make([]*domain.StockTradeDetails, len(rows))
@@ -111,46 +108,80 @@ func (r *Transaction) GetManyStockTradeDetails(ctx context.Context, filter *doma
 }
 
 // Must run inside a transaction
-func (r *Transaction) InsertManyWithStockTradeDetails(ctx context.Context, txns []*domain.StockTradeTxn) error {
+func (r *Transaction) InsertManyWithStockTradeDetails(ctx context.Context, txns []*domain.StockTradeTxn) ([]*domain.StockTradeTxn, error) {
 	if len(txns) == 0 {
-		return nil
+		return nil, nil
 	}
 
-	now := r.now()
+	txnsMap := map[string]*domain.StockTradeTxn{}
+	txnIds := []mysqldialect.Expression{}
 	txnRows := make([]*model.Transactions, len(txns))
 	stockTradeDetRows := make([]*model.StockTradeDetails, len(txns))
 	for i, t := range txns {
 		if err := t.Validate(); err != nil {
-			return fmt.Errorf("%s.%s: %w: txn[%d]: %w", logPrefix, insertManyWithStockTradeDetailsLogPrefix, domain.ErrStockTradeTxnInvalid, i, err)
+			return nil, fmt.Errorf("%s.%s: %w: txn[%d] validate: %w", logPrefix, insertManyWithStockTradeDetailsLogPrefix, domain.ErrStockTradeTxnInvalid, i, err)
 		}
 
 		txnRows[i] = toTransactionsModel(t.Transaction)
 		stockTradeDetRows[i] = toStockTradeDetailsModel(t.StockTrade)
-		txnRows[i].CreatedAt, txnRows[i].UpdatedAt = now, now
-		stockTradeDetRows[i].CreatedAt, stockTradeDetRows[i].UpdatedAt = now, now
+		txnsMap[t.ID.String()] = t
+		txnIds = append(txnIds, mysqldialect.Blob(t.ID.Binary()))
 	}
 
 	q := table.Transactions.
-		INSERT(table.Transactions.AllColumns).MODELS(txnRows)
-	repository.LogQuery(ctx, fmt.Sprintf("%s.%s", logPrefix, insertManyWithStockTradeDetailsLogPrefix), q)
+		INSERT(table.Transactions.AllColumns.Except(
+			table.Transactions.CreatedAt,
+			table.Transactions.UpdatedAt,
+		)).MODELS(txnRows)
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:insert_txns", logPrefix, insertManyWithStockTradeDetailsLogPrefix), q)
 
 	if _, err := q.ExecContext(ctx, r.db); err != nil {
-		return fmt.Errorf("%s.%s: insert transactions: %w", logPrefix, insertManyWithStockTradeDetailsLogPrefix, dberr.MapWriteError(err, transactionUniqueKeys))
+		return nil, fmt.Errorf("%s.%s: insert txns: %w", logPrefix, insertManyWithStockTradeDetailsLogPrefix, dberr.MapWriteError(err, transactionUniqueKeys))
 	}
 
 	q = table.StockTradeDetails.
-		INSERT(table.StockTradeDetails.AllColumns).MODELS(stockTradeDetRows)
-	repository.LogQuery(ctx, fmt.Sprintf("%s.%s", logPrefix, insertManyWithStockTradeDetailsLogPrefix), q)
+		INSERT(table.StockTradeDetails.AllColumns.Except(
+			table.StockTradeDetails.CreatedAt,
+			table.StockTradeDetails.UpdatedAt,
+		)).MODELS(stockTradeDetRows)
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:insert_stock_trade_details", logPrefix, insertManyWithStockTradeDetailsLogPrefix), q)
 
 	if _, err := q.ExecContext(ctx, r.db); err != nil {
-		return fmt.Errorf("%s.%s: insert stock trade details: %w", logPrefix, insertManyWithStockTradeDetailsLogPrefix, dberr.MapWriteError(err, stockTradeDetailsUniqueKeys))
+		return nil, fmt.Errorf("%s.%s: insert stock trade details: %w", logPrefix, insertManyWithStockTradeDetailsLogPrefix, dberr.MapWriteError(err, stockTradeDetailsUniqueKeys))
 	}
 
-	for i, t := range txns {
-		t.CreatedAt, t.UpdatedAt = txnRows[i].CreatedAt, txnRows[i].UpdatedAt
-		t.StockTrade.CreatedAt = stockTradeDetRows[i].CreatedAt
-		t.StockTrade.UpdatedAt = stockTradeDetRows[i].UpdatedAt
+	q3 := mysqldialect.SELECT(
+		table.Transactions.AllColumns,
+		table.StockTradeDetails.AllColumns,
+	).FROM(table.Transactions.LEFT_JOIN(
+		table.StockTradeDetails,
+		table.Transactions.ID.EQ(table.StockTradeDetails.TransactionID),
+	)).WHERE(
+		table.Transactions.ID.IN(txnIds...),
+	)
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:reload", logPrefix, insertManyWithStockTradeDetailsLogPrefix), q3)
+
+	var reloaded []struct {
+		*model.Transactions
+		StockTrade *model.StockTradeDetails
+	}
+	if err := q3.QueryContext(ctx, r.db, &reloaded); err != nil {
+		return nil, fmt.Errorf("%s.%s: reload: %w", logPrefix, insertManyWithStockTradeDetailsLogPrefix, dberr.MapError(err))
 	}
 
-	return nil
+	out := []*domain.StockTradeTxn{}
+	for _, t := range reloaded {
+		txn := txnsMap[t.ID.String()]
+		if txn != nil {
+			out = append(out, &domain.StockTradeTxn{
+				TransactionType: txn.TransactionType,
+				AssetType:       txn.AssetType,
+				Instrument:      txn.Instrument,
+				Transaction:     toTransactionsDomain(t.Transactions),
+				StockTrade:      toStockTradeDetailsDomain(t.StockTrade),
+			})
+		}
+	}
+
+	return out, nil
 }

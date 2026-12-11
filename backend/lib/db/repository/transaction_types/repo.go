@@ -14,9 +14,8 @@ import (
 )
 
 const (
-	logPrefix             = "repo:TransactionType"
-	getAllPrefix          = "GetAll"
-	queryContextLogPrefix = "QueryContext"
+	logPrefix    = "repo:TransactionType"
+	getAllPrefix = "GetAll"
 )
 
 type TransactionType struct {
@@ -39,7 +38,7 @@ func (r *TransactionType) GetAll(ctx context.Context) ([]domain.TransactionType,
 	var rows []model.TransactionTypes
 	err := q.QueryContext(ctx, r.db, &rows)
 	if err != nil {
-		return nil, fmt.Errorf("%s.%s: %s: %w", logPrefix, getAllPrefix, queryContextLogPrefix, dberr.MapError(err))
+		return nil, fmt.Errorf("%s.%s: query: %w", logPrefix, getAllPrefix, dberr.MapError(err))
 	}
 
 	out := make([]domain.TransactionType, len(rows))

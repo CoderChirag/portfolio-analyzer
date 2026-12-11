@@ -29,9 +29,6 @@ const (
 	failReapedLogPrefix  = "FailReaped"
 	reapExpiredLogPrefix = "ReapExpired"
 
-	execContextLogPrefix  = "ExecContext"
-	queryContextLogPrefix = "QueryContext"
-
 	maxLastErrorLen = 2048 // matches last_error VARCHAR(2048)
 )
 
@@ -41,32 +38,28 @@ var jobUniqueKeys = map[string]dberr.UniqueKeyField{
 }
 
 type Job struct {
-	db  db.DBTX
-	now db.Clock
+	db db.DBTX
 }
 
-func New(db db.DBTX, now db.Clock) *Job {
+func New(db db.DBTX) *Job {
 	return &Job{
-		db:  db,
-		now: now,
+		db: db,
 	}
 }
 
 func (r *Job) WithTx(tx db.DBTX) *Job {
 	return &Job{
-		db:  tx,
-		now: r.now,
+		db: tx,
 	}
 }
 
-func (r *Job) Create(ctx context.Context, job *domain.Job) error {
+// Should be called inside txn.
+func (r *Job) Create(ctx context.Context, job *domain.Job) (*domain.Job, error) {
 	if err := job.Validate(); err != nil {
-		return fmt.Errorf("%s.%s: %w", logPrefix, createLogPrefix, err)
+		return nil, fmt.Errorf("%s.%s: validate: %w", logPrefix, createLogPrefix, err)
 	}
 
-	now := r.now()
 	row := toJobModel(job)
-	row.CreatedAt, row.UpdatedAt = now, now
 
 	q := table.Jobs.INSERT(
 		table.Jobs.ID,
@@ -82,8 +75,6 @@ func (r *Job) Create(ctx context.Context, job *domain.Job) error {
 		table.Jobs.ClaimSeq,
 		table.Jobs.LastError,
 		table.Jobs.FinishedAt,
-		table.Jobs.CreatedAt,
-		table.Jobs.UpdatedAt,
 	).VALUES(
 		row.ID,
 		row.JobType,
@@ -98,13 +89,11 @@ func (r *Job) Create(ctx context.Context, job *domain.Job) error {
 		row.ClaimSeq,
 		row.LastError,
 		row.FinishedAt,
-		row.CreatedAt,
-		row.UpdatedAt,
 	)
 	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:insert", logPrefix, createLogPrefix), q)
 
 	if _, err := q.ExecContext(ctx, r.db); err != nil {
-		return fmt.Errorf("%s.%s: insert: %w", logPrefix, createLogPrefix, dberr.MapWriteError(err, jobUniqueKeys))
+		return nil, fmt.Errorf("%s.%s: insert: %w", logPrefix, createLogPrefix, dberr.MapWriteError(err, jobUniqueKeys))
 	}
 
 	q2 := table.Jobs.SELECT(
@@ -116,17 +105,15 @@ func (r *Job) Create(ctx context.Context, job *domain.Job) error {
 
 	var updated model.Jobs
 	if err := q2.QueryContext(ctx, r.db, &updated); err != nil {
-		return fmt.Errorf("%s.%s: reload: %w", logPrefix, createLogPrefix, dberr.MapError(err))
+		return nil, fmt.Errorf("%s.%s: reload: %w", logPrefix, createLogPrefix, dberr.MapError(err))
 	}
 
-	job.AvailableAt = updated.AvailableAt
-	job.CreatedAt, job.UpdatedAt = updated.CreatedAt, updated.UpdatedAt
-	return nil
+	return toJobDomain(&updated), nil
 }
 
 func (r *Job) GetByImportAndUser(ctx context.Context, p *domain.IDAndUserID) (*domain.Job, error) {
 	if err := p.Validate(); err != nil {
-		return nil, fmt.Errorf("%s.%s: %w", logPrefix, getStatusLogPrefix, err)
+		return nil, fmt.Errorf("%s.%s: validate: %w", logPrefix, getStatusLogPrefix, err)
 	}
 
 	q := table.Jobs.SELECT(
@@ -137,12 +124,12 @@ func (r *Job) GetByImportAndUser(ctx context.Context, p *domain.IDAndUserID) (*d
 			domain.GetJobDedupeKey(domain.JobImportProcess, p.ID.String()),
 		)),
 	))
-	repository.LogQuery(ctx, fmt.Sprintf("%s.%s", logPrefix, getStatusLogPrefix), q)
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:query", logPrefix, getStatusLogPrefix), q)
 
 	var out model.Jobs
 	err := q.QueryContext(ctx, r.db, &out)
 	if err != nil {
-		return nil, fmt.Errorf("%s.%s: %s: %w", logPrefix, getStatusLogPrefix, queryContextLogPrefix, dberr.MapError(err))
+		return nil, fmt.Errorf("%s.%s: query: %w", logPrefix, getStatusLogPrefix, dberr.MapError(err))
 	}
 
 	return toJobDomain(&out), nil
@@ -180,7 +167,7 @@ func (r *Job) execFenced(ctx context.Context, log string, q mysqldialect.UpdateS
 	}
 
 	if n, err := res.RowsAffected(); err != nil {
-		return fmt.Errorf("%s: %s: RowsAffected: %w", log, execFencedLogPrefix, dberr.MapWriteError(err, jobUniqueKeys))
+		return fmt.Errorf("%s: %s: rows_affected: %w", log, execFencedLogPrefix, dberr.MapWriteError(err, jobUniqueKeys))
 	} else if n == 0 {
 		return fmt.Errorf("%s: %s: %w", log, execFencedLogPrefix, domain.ErrLeaseLost)
 	}
@@ -192,7 +179,7 @@ func (r *Job) execFenced(ctx context.Context, log string, q mysqldialect.UpdateS
 // It must run inside a transaction, or the FOR UPDATE locks are released immediately.
 func (r *Job) Claim(ctx context.Context, p *domain.JobClaim) ([]*domain.Job, error) {
 	if err := p.Validate(); err != nil {
-		return nil, fmt.Errorf("%s.%s: %w", logPrefix, claimLogPrefix, err)
+		return nil, fmt.Errorf("%s.%s: validate: %w", logPrefix, claimLogPrefix, err)
 	}
 
 	q1 := table.Jobs.
@@ -207,11 +194,11 @@ func (r *Job) Claim(ctx context.Context, p *domain.JobClaim) ([]*domain.Job, err
 		ORDER_BY(table.Jobs.AvailableAt).
 		LIMIT(int64(p.Limit)).
 		FOR(mysqldialect.UPDATE().SKIP_LOCKED())
-	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:select", logPrefix, claimLogPrefix), q1)
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:query", logPrefix, claimLogPrefix), q1)
 
 	var locked []model.Jobs
 	if err := q1.QueryContext(ctx, r.db, &locked); err != nil {
-		return nil, fmt.Errorf("%s.%s: select: %w", logPrefix, claimLogPrefix, dberr.MapError(err))
+		return nil, fmt.Errorf("%s.%s: query: %w", logPrefix, claimLogPrefix, dberr.MapError(err))
 	}
 
 	if len(locked) == 0 {
@@ -233,7 +220,6 @@ func (r *Job) Claim(ctx context.Context, p *domain.JobClaim) ([]*domain.Job, err
 			table.Jobs.AvailableAt.SET(mysqldialect.NOW(3).ADD(
 				mysqldialect.INTERVALe(mysqldialect.Int(p.Lease.Microseconds()), mysqldialect.MICROSECOND),
 			)),
-			table.Jobs.UpdatedAt.SET(mysqldialect.TimestampT(r.now())),
 		).
 		WHERE(table.Jobs.ID.IN(ids...))
 	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:lease", logPrefix, claimLogPrefix), q2)
@@ -262,9 +248,9 @@ func (r *Job) Claim(ctx context.Context, p *domain.JobClaim) ([]*domain.Job, err
 }
 
 // Complete marks the job succeeded. Call it inside the handler's transaction, as its first statement.
-func (r *Job) Complete(ctx context.Context, j *domain.Job) error {
+func (r *Job) Complete(ctx context.Context, j *domain.Job) (*domain.Job, error) {
 	if err := j.Validate(); err != nil {
-		return fmt.Errorf("%s.%s: %w", logPrefix, completeLogPrefix, err)
+		return nil, fmt.Errorf("%s.%s: validate: %w", logPrefix, completeLogPrefix, err)
 	}
 
 	// `locked_by` records which worker finished the job, which is useful for debugging.
@@ -272,18 +258,17 @@ func (r *Job) Complete(ctx context.Context, j *domain.Job) error {
 	// Hence we don't clear `locked_by` on terminal states
 	if err := r.execFenced(
 		ctx,
-		fmt.Sprintf("%s.%s", logPrefix, completeLogPrefix),
+		fmt.Sprintf("%s.%s: update", logPrefix, completeLogPrefix),
 		table.Jobs.
 			UPDATE().
 			SET(
 				table.Jobs.Status.SET(mysqldialect.String(string(domain.JobSucceeded))),
 				table.Jobs.ClaimSeq.SET(table.Jobs.ClaimSeq.ADD(mysqldialect.Int(1))),
 				table.Jobs.FinishedAt.SET(mysqldialect.NOW(3)),
-				table.Jobs.UpdatedAt.SET(mysqldialect.TimestampT(r.now())),
 			).
 			WHERE(r.ownedBy(j)),
 	); err != nil {
-		return err
+		return nil, err
 	}
 
 	q := table.Jobs.SELECT(
@@ -296,25 +281,21 @@ func (r *Job) Complete(ctx context.Context, j *domain.Job) error {
 
 	var row model.Jobs
 	if err := q.QueryContext(ctx, r.db, &row); err != nil {
-		return fmt.Errorf("%s.%s: reload: %w", logPrefix, completeLogPrefix, err)
+		return nil, fmt.Errorf("%s.%s: reload: %w", logPrefix, completeLogPrefix, dberr.MapError(err))
 	}
 
-	j.Status, j.ClaimSeq, j.UpdatedAt = row.Status, row.ClaimSeq, row.UpdatedAt
-	if row.FinishedAt != nil {
-		j.FinishedAt = *row.FinishedAt
-	}
-
-	return nil
+	return toJobDomain(&row), nil
 }
 
-func (r *Job) Release(ctx context.Context, j *domain.Job) error {
+// Should be called inside txn.
+func (r *Job) Release(ctx context.Context, j *domain.Job) (*domain.Job, error) {
 	if err := j.Validate(); err != nil {
-		return fmt.Errorf("%s.%s: %w", logPrefix, releaseLogPrefix, err)
+		return nil, fmt.Errorf("%s.%s: validate: %w", logPrefix, releaseLogPrefix, err)
 	}
 
 	if err := r.execFenced(
 		ctx,
-		fmt.Sprintf("%s.%s", logPrefix, releaseLogPrefix),
+		fmt.Sprintf("%s.%s:update", logPrefix, releaseLogPrefix),
 		table.Jobs.
 			UPDATE().
 			SET(
@@ -325,11 +306,10 @@ func (r *Job) Release(ctx context.Context, j *domain.Job) error {
 				table.Jobs.Attempts.SET(table.Jobs.Attempts.SUB(mysqldialect.Int(1))),
 				table.Jobs.ClaimSeq.SET(table.Jobs.ClaimSeq.ADD(mysqldialect.Int(1))),
 				table.Jobs.AvailableAt.SET(mysqldialect.NOW(3)),
-				table.Jobs.UpdatedAt.SET(mysqldialect.TimestampT(r.now())),
 			).
 			WHERE(r.ownedBy(j)),
 	); err != nil {
-		return err
+		return nil, err
 	}
 
 	q := table.Jobs.SELECT(
@@ -342,25 +322,21 @@ func (r *Job) Release(ctx context.Context, j *domain.Job) error {
 
 	var row model.Jobs
 	if err := q.QueryContext(ctx, r.db, &row); err != nil {
-		return fmt.Errorf("%s.%s: reload: %w", logPrefix, releaseLogPrefix, err)
+		return nil, fmt.Errorf("%s.%s: reload: %w", logPrefix, releaseLogPrefix, dberr.MapError(err))
 	}
 
-	j.Status, j.Attempts, j.ClaimSeq, j.AvailableAt, j.UpdatedAt = row.Status, row.Attempts, row.ClaimSeq, row.AvailableAt, row.UpdatedAt
-	if row.LockedBy != nil {
-		j.LockedBy = *row.LockedBy
-	}
-
-	return nil
+	return toJobDomain(&row), nil
 }
 
-func (r *Job) ReQueue(ctx context.Context, j *domain.Job, delay time.Duration, cause string) error {
+// Should be called inside txn.
+func (r *Job) ReQueue(ctx context.Context, j *domain.Job, delay time.Duration, cause string) (*domain.Job, error) {
 	if err := j.Validate(); err != nil {
-		return fmt.Errorf("%s.%s: %w", logPrefix, requeueLogPrefix, err)
+		return nil, fmt.Errorf("%s.%s: validate: %w", logPrefix, requeueLogPrefix, err)
 	}
 
 	if err := r.execFenced(
 		ctx,
-		fmt.Sprintf("%s.%s", logPrefix, requeueLogPrefix),
+		fmt.Sprintf("%s.%s:update", logPrefix, requeueLogPrefix),
 		table.Jobs.
 			UPDATE().
 			SET(
@@ -376,11 +352,10 @@ func (r *Job) ReQueue(ctx context.Context, j *domain.Job, delay time.Duration, c
 				table.Jobs.LastError.SET(mysqldialect.String(
 					utils.TruncateRunes(cause, maxLastErrorLen),
 				)),
-				table.Jobs.UpdatedAt.SET(mysqldialect.TimestampT(r.now())),
 			).
 			WHERE(r.ownedBy(j)),
 	); err != nil {
-		return err
+		return nil, err
 	}
 
 	q := table.Jobs.SELECT(
@@ -393,23 +368,16 @@ func (r *Job) ReQueue(ctx context.Context, j *domain.Job, delay time.Duration, c
 
 	var row model.Jobs
 	if err := q.QueryContext(ctx, r.db, &row); err != nil {
-		return fmt.Errorf("%s.%s: reload: %w", logPrefix, requeueLogPrefix, err)
+		return nil, fmt.Errorf("%s.%s: reload: %w", logPrefix, requeueLogPrefix, dberr.MapError(err))
 	}
 
-	j.Status, j.AvailableAt, j.ClaimSeq, j.UpdatedAt = row.Status, row.AvailableAt, row.ClaimSeq, row.UpdatedAt
-	if row.LockedBy != nil {
-		j.LockedBy = *row.LockedBy
-	}
-	if row.LastError != nil {
-		j.LastError = *row.LastError
-	}
-
-	return nil
+	return toJobDomain(&row), nil
 }
 
-func (r *Job) Fail(ctx context.Context, j *domain.Job, cause string) error {
+// Should be called inside txn.
+func (r *Job) Fail(ctx context.Context, j *domain.Job, cause string) (*domain.Job, error) {
 	if err := j.Validate(); err != nil {
-		return fmt.Errorf("%s.%s: %w", logPrefix, failLogPrefix, err)
+		return nil, fmt.Errorf("%s.%s: validate: %w", logPrefix, failLogPrefix, err)
 	}
 
 	// `locked_by` records which worker finished the job, which is useful for debugging.
@@ -417,7 +385,7 @@ func (r *Job) Fail(ctx context.Context, j *domain.Job, cause string) error {
 	// Hence we don't clear `locked_by` on terminal states
 	if err := r.execFenced(
 		ctx,
-		fmt.Sprintf("%s.%s", logPrefix, failLogPrefix),
+		fmt.Sprintf("%s.%s:update", logPrefix, failLogPrefix),
 		table.Jobs.
 			UPDATE().
 			SET(
@@ -425,11 +393,10 @@ func (r *Job) Fail(ctx context.Context, j *domain.Job, cause string) error {
 				table.Jobs.ClaimSeq.SET(table.Jobs.ClaimSeq.ADD(mysqldialect.Int(1))),
 				table.Jobs.FinishedAt.SET(mysqldialect.NOW(3)),
 				table.Jobs.LastError.SET(mysqldialect.String(utils.TruncateRunes(cause, maxLastErrorLen))),
-				table.Jobs.UpdatedAt.SET(mysqldialect.TimestampT(r.now())),
 			).
 			WHERE(r.ownedBy(j)),
 	); err != nil {
-		return err
+		return nil, err
 	}
 
 	q := table.Jobs.SELECT(
@@ -442,23 +409,16 @@ func (r *Job) Fail(ctx context.Context, j *domain.Job, cause string) error {
 
 	var row model.Jobs
 	if err := q.QueryContext(ctx, r.db, &row); err != nil {
-		return fmt.Errorf("%s.%s: reload: %w", logPrefix, failLogPrefix, err)
+		return nil, fmt.Errorf("%s.%s: reload: %w", logPrefix, failLogPrefix, dberr.MapError(err))
 	}
 
-	j.Status, j.ClaimSeq, j.UpdatedAt = row.Status, row.ClaimSeq, row.UpdatedAt
-	if row.FinishedAt != nil {
-		j.FinishedAt = *row.FinishedAt
-	}
-	if row.LastError != nil {
-		j.LastError = *row.LastError
-	}
-
-	return nil
+	return toJobDomain(&row), nil
 }
 
-func (r *Job) FailReaped(ctx context.Context, j *domain.Job, cause string) error {
+// Should be called inside txn.
+func (r *Job) FailReaped(ctx context.Context, j *domain.Job, cause string) (*domain.Job, error) {
 	if err := j.Validate(); err != nil {
-		return fmt.Errorf("%s.%s: %w", logPrefix, failReapedLogPrefix, err)
+		return nil, fmt.Errorf("%s.%s: validate: %w", logPrefix, failReapedLogPrefix, err)
 	}
 
 	// `locked_by` records which worker finished the job, which is useful for debugging.
@@ -466,7 +426,7 @@ func (r *Job) FailReaped(ctx context.Context, j *domain.Job, cause string) error
 	// Hence we don't clear `locked_by` on terminal states
 	if err := r.execFenced(
 		ctx,
-		fmt.Sprintf("%s.%s", logPrefix, failReapedLogPrefix),
+		fmt.Sprintf("%s.%s:update", logPrefix, failReapedLogPrefix),
 		table.Jobs.
 			UPDATE().
 			SET(
@@ -474,7 +434,6 @@ func (r *Job) FailReaped(ctx context.Context, j *domain.Job, cause string) error
 				table.Jobs.ClaimSeq.SET(table.Jobs.ClaimSeq.ADD(mysqldialect.Int(1))),
 				table.Jobs.FinishedAt.SET(mysqldialect.NOW(3)),
 				table.Jobs.LastError.SET(mysqldialect.String(utils.TruncateRunes(cause, maxLastErrorLen))),
-				table.Jobs.UpdatedAt.SET(mysqldialect.TimestampT(r.now())),
 			).
 			WHERE(mysqldialect.AND(
 				table.Jobs.ID.EQ(mysqldialect.Blob(j.ID.Binary())),
@@ -482,7 +441,7 @@ func (r *Job) FailReaped(ctx context.Context, j *domain.Job, cause string) error
 				table.Jobs.ClaimSeq.EQ(mysqldialect.Uint64(j.ClaimSeq)),
 			)),
 	); err != nil {
-		return err
+		return nil, err
 	}
 
 	q := table.Jobs.SELECT(
@@ -495,18 +454,10 @@ func (r *Job) FailReaped(ctx context.Context, j *domain.Job, cause string) error
 
 	var row model.Jobs
 	if err := q.QueryContext(ctx, r.db, &row); err != nil {
-		return fmt.Errorf("%s.%s: reload: %w", logPrefix, failReapedLogPrefix, err)
+		return nil, fmt.Errorf("%s.%s: reload: %w", logPrefix, failReapedLogPrefix, dberr.MapError(err))
 	}
 
-	j.Status, j.ClaimSeq, j.UpdatedAt = row.Status, row.ClaimSeq, row.UpdatedAt
-	if row.FinishedAt != nil {
-		j.FinishedAt = *row.FinishedAt
-	}
-	if row.LastError != nil {
-		j.LastError = *row.LastError
-	}
-
-	return nil
+	return toJobDomain(&row), nil
 }
 
 // ReapExpired locks expired jobs and requeues the ones having lease expired.
@@ -516,7 +467,7 @@ func (r *Job) ReapExpired(ctx context.Context, types []domain.JobType, limit int
 	if len(types) == 0 {
 		var ve apperr.ValidationError
 		ve.Add("job_types", ErrJobTypesRequired)
-		return nil, nil, fmt.Errorf("%s.%s: %w", logPrefix, reapExpiredLogPrefix, ve)
+		return nil, nil, fmt.Errorf("%s.%s: validate: %w", logPrefix, reapExpiredLogPrefix, ve)
 	}
 
 	q1 := table.Jobs.
@@ -525,55 +476,63 @@ func (r *Job) ReapExpired(ctx context.Context, types []domain.JobType, limit int
 		ORDER_BY(table.Jobs.AvailableAt).
 		LIMIT(int64(limit)).
 		FOR(mysqldialect.UPDATE().SKIP_LOCKED())
-	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:select", logPrefix, reapExpiredLogPrefix), q1)
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:query", logPrefix, reapExpiredLogPrefix), q1)
 
 	var locked []model.Jobs
 	if err := q1.QueryContext(ctx, r.db, &locked); err != nil {
-		return nil, nil, fmt.Errorf("%s.%s: select: %w", logPrefix, reapExpiredLogPrefix, dberr.MapError(err))
+		return nil, nil, fmt.Errorf("%s.%s: query: %w", logPrefix, reapExpiredLogPrefix, dberr.MapError(err))
 	}
 
 	if len(locked) == 0 {
 		return []*domain.Job{}, []*domain.Job{}, nil
 	}
 
-	requeued = make([]*domain.Job, 0)
 	failed = make([]*domain.Job, 0)
 	requeueIDs := make([]mysqldialect.Expression, 0)
 	for _, j := range locked {
 		job := toJobDomain(&j)
 		if job.CanRetry() {
-			requeued = append(requeued, job)
 			requeueIDs = append(requeueIDs, mysqldialect.Blob(job.ID.Binary()))
 		} else {
 			failed = append(failed, job)
 		}
 	}
 
-	if len(requeueIDs) > 0 {
-		now := r.now()
-		requeue := table.Jobs.
-			UPDATE().
-			SET(
-				table.Jobs.Status.SET(mysqldialect.String(string(domain.JobQueued))),
-				table.Jobs.ClaimSeq.SET(table.Jobs.ClaimSeq.ADD(mysqldialect.Int(1))),
-				table.Jobs.LastError.SET(mysqldialect.String(domain.ErrLeaseExpired.Error())),
-				table.Jobs.LockedBy.SET(mysqldialect.StringExp(mysqldialect.NULL)),
-				table.Jobs.UpdatedAt.SET(mysqldialect.TimestampT(now)),
-				// available_at is already in the past, so the job is claimable again immediately
-			).
-			WHERE(table.Jobs.ID.IN(requeueIDs...))
-		repository.LogQuery(ctx, fmt.Sprintf("%s.%s:requeue", logPrefix, reapExpiredLogPrefix), requeue)
+	if len(requeueIDs) == 0 {
+		return []*domain.Job{}, failed, nil
+	}
 
-		if _, err := requeue.ExecContext(ctx, r.db); err != nil {
-			return nil, nil, fmt.Errorf("%s.%s: requeue: %w", logPrefix, reapExpiredLogPrefix, dberr.MapWriteError(err, jobUniqueKeys))
-		}
+	requeue := table.Jobs.
+		UPDATE().
+		SET(
+			table.Jobs.Status.SET(mysqldialect.String(string(domain.JobQueued))),
+			table.Jobs.ClaimSeq.SET(table.Jobs.ClaimSeq.ADD(mysqldialect.Int(1))),
+			table.Jobs.LastError.SET(mysqldialect.String(domain.ErrLeaseExpired.Error())),
+			table.Jobs.LockedBy.SET(mysqldialect.StringExp(mysqldialect.NULL)),
+			// available_at is already in the past, so the job is claimable again immediately
+		).
+		WHERE(table.Jobs.ID.IN(requeueIDs...))
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:requeue", logPrefix, reapExpiredLogPrefix), requeue)
 
-		for _, j := range requeued {
-			j.Status = domain.JobQueued
-			j.LastError = domain.ErrLeaseExpired.Error()
-			j.LockedBy = ""
-			j.UpdatedAt = now
-		}
+	if _, err := requeue.ExecContext(ctx, r.db); err != nil {
+		return nil, nil, fmt.Errorf("%s.%s: requeue: %w", logPrefix, reapExpiredLogPrefix, dberr.MapWriteError(err, jobUniqueKeys))
+	}
+
+	q3 := table.Jobs.SELECT(
+		table.Jobs.AllColumns,
+	).FROM(table.Jobs).WHERE(
+		table.Jobs.ID.IN(requeueIDs...),
+	)
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:reload", logPrefix, reapExpiredLogPrefix), q3)
+
+	var reloaded []*model.Jobs
+	if err := q3.QueryContext(ctx, r.db, &reloaded); err != nil {
+		return nil, nil, fmt.Errorf("%s.%s: reload: %w", logPrefix, reapExpiredLogPrefix, dberr.MapError(err))
+	}
+
+	requeued = make([]*domain.Job, len(reloaded))
+	for i, r := range reloaded {
+		requeued[i] = toJobDomain(r)
 	}
 	return requeued, failed, nil
 }

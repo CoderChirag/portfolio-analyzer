@@ -14,6 +14,7 @@ const (
 	failReapedLogPrefix = "FailReaped"
 
 	processImportLogPrefix            = "processImport"
+	processImportWithinTxLogPrefix    = "processImport:WithinTx"
 	processImportTxnsLogPrefix        = "processImportTxns"
 	processImportTxsWithinTxLogPrefix = "processImportTxns:WithinTx"
 
@@ -95,8 +96,18 @@ func (s *AssetsHandler) processImport(ctx context.Context, job *domain.Job) erro
 		return fmt.Errorf("%s.%s: %w", logPrefix, processImportLogPrefix, domain.ErrLeaseLost)
 	}
 
-	if err := s.repos.Imports.MarkProcessing(ctx, imp.Import); err != nil {
-		return fmt.Errorf("%s.%s: %w", logPrefix, processImportLogPrefix, err)
+	var i *domain.Import
+	if err := s.transactor.WithinTx(ctx, func(ctx context.Context, r *TxRepos) error {
+		i, err = r.Imports.MarkProcessing(ctx, imp.Import)
+		if err != nil {
+			return fmt.Errorf("%s.%s: %w", logPrefix, processImportWithinTxLogPrefix, err)
+		}
+		return nil
+	}, fmt.Sprintf("mark_job_processing_%s", job.ID.String())); err != nil {
+		return err
+	}
+	if i != nil && imp != nil && imp.Import != nil {
+		*(imp.Import) = *i
 	}
 
 	switch imp.Kind.ImportType() {
@@ -127,8 +138,12 @@ func (s *AssetsHandler) processImportTxns(ctx context.Context, job *domain.Job, 
 		return fmt.Errorf("%s.%s: %w", logPrefix, processImportTxnsLogPrefix, err)
 	}
 
+	var j *domain.Job
+	var i *domain.Import
+	var iR *domain.ImportWithRowErrors
 	if err := s.transactor.WithinTx(ctx, func(ctx context.Context, r *TxRepos) error {
-		if err := r.Jobs.Complete(ctx, job); err != nil {
+		j, err = r.Jobs.Complete(ctx, job)
+		if err != nil {
 			return fmt.Errorf("%s.%s: complete job: %w", logPrefix, processImportTxsWithinTxLogPrefix, err)
 		}
 
@@ -146,18 +161,21 @@ func (s *AssetsHandler) processImportTxns(ctx context.Context, job *domain.Job, 
 
 		switch imp.Status {
 		case domain.ImportSucceeded:
-			if err := r.Imports.Complete(ctx, imp.Import); err != nil {
+			i, err = r.Imports.Complete(ctx, imp.Import)
+			if err != nil {
 				return fmt.Errorf("%s.%s: complete import: %w", logPrefix, processImportTxsWithinTxLogPrefix, err)
 			}
 		case domain.ImportCompletedWithErrors:
-			if err := r.Imports.CompleteWithErrors(ctx, &domain.ImportWithRowErrors{
+			iR, err = r.Imports.CompleteWithErrors(ctx, &domain.ImportWithRowErrors{
 				Import:    imp.Import,
 				RowErrors: rowErrs,
-			}); err != nil {
+			})
+			if err != nil {
 				return fmt.Errorf("%s.%s: complete import with errors: %w", logPrefix, processImportTxsWithinTxLogPrefix, err)
 			}
 		case domain.ImportFailed:
-			if err := r.Imports.Fail(ctx, imp.Import); err != nil {
+			i, err = r.Imports.Fail(ctx, imp.Import)
+			if err != nil {
 				return fmt.Errorf("%s.%s: fail import: %w", logPrefix, processImportTxsWithinTxLogPrefix, err)
 			}
 		default:
@@ -169,27 +187,52 @@ func (s *AssetsHandler) processImportTxns(ctx context.Context, job *domain.Job, 
 	}, fmt.Sprintf("%s_%s", string(job.Type), job.ID.String())); err != nil {
 		return err
 	}
+	if j != nil && job != nil {
+		*job = *j
+	}
+	if i != nil && imp != nil && imp.Import != nil {
+		*(imp.Import) = *i
+	}
+	if iR != nil && iR.Import != nil && imp != nil && imp.Import != nil {
+		*(imp.Import) = *(iR.Import)
+	}
 
 	return nil
 }
 
 func (s *AssetsHandler) failImport(ctx context.Context, job *domain.Job, reaped bool, cause error) error {
-	var jobFailFunc func(ctx context.Context, j *domain.Job, cause string) error
+	var jobFailFunc func(r *TxRepos) func(ctx context.Context, j *domain.Job, cause string) (*domain.Job, error)
 	var jobFailFuncLog string
 	if reaped {
-		jobFailFunc = s.repos.Jobs.FailReaped
+		jobFailFunc = func(r *TxRepos) func(ctx context.Context, j *domain.Job, cause string) (*domain.Job, error) {
+			return r.Jobs.FailReaped
+		}
 		jobFailFuncLog = "jobs.FailReaped"
 	} else {
-		jobFailFunc = s.repos.Jobs.Fail
+		jobFailFunc = func(r *TxRepos) func(ctx context.Context, j *domain.Job, cause string) (*domain.Job, error) {
+			return r.Jobs.Fail
+		}
 		jobFailFuncLog = "jobs.Fail"
 	}
 
 	var payload domain.ImportJobPayload
 	if err := job.Payload.Unmarshal(&payload); err != nil {
 		failureCause := fmt.Sprintf("%s.%s: payload unmarshal failed: %s; job fail cause: %s", logPrefix, failImportLogPrefix, err.Error(), cause.Error())
-		if e := jobFailFunc(ctx, job, failureCause); e != nil {
-			return fmt.Errorf("%s.%s: %s: %w; failureCause: %s", logPrefix, failImportLogPrefix, jobFailFuncLog, e, failureCause)
+		var j *domain.Job
+		if err := s.transactor.WithinTx(ctx, func(ctx context.Context, r *TxRepos) error {
+			var e error
+			j, e = jobFailFunc(r)(ctx, job, failureCause)
+			if e != nil {
+				return fmt.Errorf("%s.%s: %s: %w; failureCause: %s", logPrefix, failImportLogPrefix, jobFailFuncLog, e, failureCause)
+			}
+			return nil
+		}, fmt.Sprintf("fail_job_%s", job.ID.String())); err != nil {
+			return err
 		}
+		if j != nil && job != nil {
+			*job = *j
+		}
+
 		return nil
 	}
 
@@ -208,9 +251,21 @@ func (s *AssetsHandler) failImport(ctx context.Context, job *domain.Job, reaped 
 	if err != nil {
 		if errors.Is(err, apperr.ErrNotFound) {
 			failureCause := fmt.Sprintf("%s.%s: %s: %s; job fail cause: %s", logPrefix, failImportLogPrefix, ErrImportNotFound.Error(), err.Error(), cause.Error())
-			if e := jobFailFunc(ctx, job, failureCause); e != nil {
-				return fmt.Errorf("%s.%s: %s: %w; failureCause: %s", logPrefix, failImportLogPrefix, jobFailFuncLog, e, failureCause)
+			var j *domain.Job
+			if err := s.transactor.WithinTx(ctx, func(ctx context.Context, r *TxRepos) error {
+				var e error
+				j, e = jobFailFunc(r)(ctx, job, failureCause)
+				if e != nil {
+					return fmt.Errorf("%s.%s: %s: %w; failureCause: %s", logPrefix, failImportLogPrefix, jobFailFuncLog, e, failureCause)
+				}
+				return nil
+			}, fmt.Sprintf("fail_job_%s", job.ID.String())); err != nil {
+				return err
 			}
+			if j != nil && job != nil {
+				*job = *j
+			}
+
 			return nil
 		}
 		return fmt.Errorf("%s.%s: %w: %w", logPrefix, failImportLogPrefix, ErrImportNotFound, err)
@@ -219,24 +274,35 @@ func (s *AssetsHandler) failImport(ctx context.Context, job *domain.Job, reaped 
 	imp.ErrorCode = ERR_INTERNAL
 	imp.ErrorMsg = ErrInternal.Error()
 
+	var j *domain.Job
+	var i *domain.Import
 	if err := s.transactor.WithinTx(ctx, func(ctx context.Context, r *TxRepos) error {
 		if reaped {
-			if err := r.Jobs.FailReaped(ctx, job, cause.Error()); err != nil {
+			j, err = r.Jobs.FailReaped(ctx, job, cause.Error())
+			if err != nil {
 				return fmt.Errorf("%s.%s: fail reaped job: %w", logPrefix, failImportWithinTxLogPrefix, err)
 			}
 		} else {
-			if err := r.Jobs.Fail(ctx, job, cause.Error()); err != nil {
+			j, err = r.Jobs.Fail(ctx, job, cause.Error())
+			if err != nil {
 				return fmt.Errorf("%s.%s: fail job: %w", logPrefix, failImportWithinTxLogPrefix, err)
 			}
 		}
 
-		if err := r.Imports.Fail(ctx, imp); err != nil {
+		i, err = r.Imports.Fail(ctx, imp)
+		if err != nil {
 			return fmt.Errorf("%s.%s: fail import: %w", logPrefix, failImportWithinTxLogPrefix, err)
 		}
 
 		return nil
 	}, fmt.Sprintf("fail_%s_%s", string(job.Type), job.ID.String())); err != nil {
 		return err
+	}
+	if j != nil && job != nil {
+		*job = *j
+	}
+	if i != nil && imp != nil {
+		*imp = *i
 	}
 
 	return nil

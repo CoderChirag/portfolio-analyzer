@@ -4,7 +4,8 @@ import "context"
 
 type StockTradeWriter interface {
 	GetManyStockTradeDetails(ctx context.Context, f *StockTradesOrderFilter) ([]*StockTradeDetails, error)
-	InsertManyWithStockTradeDetails(ctx context.Context, txns []*StockTradeTxn) error
+	// Must run inside a transaction
+	InsertManyWithStockTradeDetails(ctx context.Context, txns []*StockTradeTxn) ([]*StockTradeTxn, error)
 }
 
 type PlanRepos struct {
@@ -12,5 +13,6 @@ type PlanRepos struct {
 }
 
 type Planner interface {
+	// Must run inside a transaction
 	Implement(ctx context.Context, r *PlanRepos) error
 }

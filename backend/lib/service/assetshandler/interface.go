@@ -11,28 +11,35 @@ type Instrument interface {
 }
 
 type ImportRepo interface {
-	Create(ctx context.Context, imp *domain.ImportWithFile) error
+	// Should be called inside txn.
+	Create(ctx context.Context, imp *domain.ImportWithFile) (*domain.ImportWithFile, error)
 	GetStatus(ctx context.Context, p *domain.IDAndUserID) (*domain.ImportWithRowErrors, error)
 	GetByIDAndUser(ctx context.Context, p *domain.IDAndUserID, f *domain.ImportStatusFilter) (*domain.Import, error)
 	GetByUserAndFileSHA256(ctx context.Context, userID domain.ID, fileSHA256 []byte) (*domain.Import, error)
 	GetWithFile(ctx context.Context, p *domain.IDAndUserID) (*domain.ImportWithFile, error)
 	// Always marks processing to only queued / processing imports
-	MarkProcessing(ctx context.Context, imp *domain.Import) error
+	// Should be called inside txn.
+	MarkProcessing(ctx context.Context, imp *domain.Import) (*domain.Import, error)
 	// Always completes only queued / processing imports
-	Complete(ctx context.Context, imp *domain.Import) error
+	// Should be called inside txn.
+	Complete(ctx context.Context, imp *domain.Import) (*domain.Import, error)
 	// Always completes only queued / processing imports
 	// Must be run inside a transaction
-	CompleteWithErrors(ctx context.Context, imp *domain.ImportWithRowErrors) error
+	CompleteWithErrors(ctx context.Context, imp *domain.ImportWithRowErrors) (*domain.ImportWithRowErrors, error)
 	// Always fails only queued / processing imports
-	Fail(ctx context.Context, imp *domain.Import) error
+	Fail(ctx context.Context, imp *domain.Import) (*domain.Import, error)
 }
 
 type JobRepo interface {
-	Create(ctx context.Context, job *domain.Job) error
+	// Should be called inside txn.
+	Create(ctx context.Context, job *domain.Job) (*domain.Job, error)
 	GetByImportAndUser(ctx context.Context, p *domain.IDAndUserID) (*domain.Job, error)
-	Complete(ctx context.Context, job *domain.Job) error
-	Fail(ctx context.Context, j *domain.Job, cause string) error
-	FailReaped(ctx context.Context, j *domain.Job, cause string) error
+	// Complete marks the job succeeded. Call it inside the handler's transaction, as its first statement.
+	Complete(ctx context.Context, job *domain.Job) (*domain.Job, error)
+	// Should be called inside txn.
+	Fail(ctx context.Context, j *domain.Job, cause string) (*domain.Job, error)
+	// Should be called inside txn.
+	FailReaped(ctx context.Context, j *domain.Job, cause string) (*domain.Job, error)
 }
 
 type TransactionRepo interface {

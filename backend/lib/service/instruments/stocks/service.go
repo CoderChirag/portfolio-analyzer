@@ -10,10 +10,15 @@ import (
 )
 
 const (
-	logPrefix              = "instrument:stocks"
-	importTxnsLogPrefix    = "ImportTxns"
-	resolveStocksLogPrefix = "resolveStocks"
-	getTxnsLogPrefix       = "getTxns"
+	logPrefix                                                     = "instrument:stocks"
+	importTxnsLogPrefix                                           = "ImportTxns"
+	resolveStocksLogPrefix                                        = "resolveStocks"
+	insertInstrumentsAndListingsLogPrefix                         = "insertInstrumentsAndListings"
+	insertInstrumentsAndListingsWithinTxLogPrefix                 = "insertInstrumentsAndListings:WithinTx"
+	insertOrUpdateListingsForExistingInstrumentsLogPrefix         = "insertOrUpdateListingsForExistingInstruments"
+	insertOrUpdateListingsForExistingInstrumentsWithinTxLogPrefix = "insertOrUpdateListingsForExistingInstrumentsLogPrefix:WithinTx"
+	latestListingsLogPrefix                                       = "latestListings"
+	getTxnsLogPrefix                                              = "getTxns"
 )
 
 type BatchSize struct {
@@ -24,6 +29,7 @@ type Stocks struct {
 	providers []Provider
 	repos     *TxRepos
 	reg       *Registry
+	tx        Transactor
 	batchSize *BatchSize
 }
 
@@ -31,6 +37,7 @@ type StocksParams struct {
 	Providers []Provider
 	Repos     *TxRepos
 	Reg       *Registry
+	Tx        Transactor
 	BatchSize *BatchSize
 }
 
@@ -39,6 +46,7 @@ func New(p *StocksParams) *Stocks {
 		providers: p.Providers,
 		repos:     p.Repos,
 		reg:       p.Reg,
+		tx:        p.Tx,
 		batchSize: p.BatchSize,
 	}
 }
@@ -220,15 +228,25 @@ func (s *Stocks) insertOrUpdateListingsForExistingInstruments(
 		for exchange, l := range latest {
 			cur, exists := existing[exchange]
 			if !exists {
-				if err := s.repos.Instruments.InsertListing(ctx, l, inst.Instrument, at); err != nil {
-					if e := handleDuplicateError(
-						imp,
-						resolveStocksLogPrefix,
-						fmt.Sprintf("insert_listing:existing_instrument, offset: %d", offset),
-						err,
-					); e != nil {
-						return nil, e
+				var updatedListing *domain.InstrumentListing
+				if err := s.tx.WithinTx(ctx, func(ctx context.Context, r *TxRepos) error {
+					updatedListing, err = r.Instruments.InsertListing(ctx, l, inst.Instrument, at)
+					if err != nil {
+						if e := handleDuplicateError(
+							imp,
+							insertOrUpdateListingsForExistingInstrumentsWithinTxLogPrefix,
+							fmt.Sprintf("insert_listing:existing_instrument, offset: %d", offset),
+							err,
+						); e != nil {
+							return e
+						}
 					}
+					return nil
+				}, fmt.Sprintf("insert_listing_%s", inst.ISIN)); err != nil {
+					return nil, err
+				}
+				if updatedListing != nil && l != nil {
+					*l = *updatedListing
 				}
 				continue
 			}
@@ -239,17 +257,27 @@ func (s *Stocks) insertOrUpdateListingsForExistingInstruments(
 
 			upd := *cur
 			upd.Symbol, upd.SymbolRecency = l.Symbol, l.SymbolRecency
-			if err := s.repos.Instruments.UpdateListingSymbol(ctx, &upd, inst.Instrument, at); err != nil {
-				if e := handleUpdateListingError(imp, resolveStocksLogPrefix, fmt.Sprintf("update_listing:exisiting_instrument, offset: %d", offset), err); e != nil {
-					if ee := handleDuplicateError(
-						imp,
-						resolveStocksLogPrefix,
-						fmt.Sprintf("update_listing:exisiting_instrument, offset: %d", offset),
-						err,
-					); ee != nil {
-						return nil, ee
+			var updatedListing *domain.InstrumentListing
+			if err := s.tx.WithinTx(ctx, func(ctx context.Context, r *TxRepos) error {
+				updatedListing, err = r.Instruments.UpdateListingSymbol(ctx, &upd, inst.Instrument, at)
+				if err != nil {
+					if e := handleUpdateListingError(imp, insertOrUpdateListingsForExistingInstrumentsWithinTxLogPrefix, fmt.Sprintf("update_listing:exisiting_instrument, offset: %d", offset), err); e != nil {
+						if ee := handleDuplicateError(
+							imp,
+							insertOrUpdateListingsForExistingInstrumentsWithinTxLogPrefix,
+							fmt.Sprintf("update_listing:exisiting_instrument, offset: %d", offset),
+							err,
+						); ee != nil {
+							return ee
+						}
 					}
 				}
+				return nil
+			}, fmt.Sprintf("update_listing_symbol_%s", inst.ISIN)); err != nil {
+				return nil, err
+			}
+			if updatedListing != nil && l != nil {
+				*l = *updatedListing
 			}
 		}
 	}
@@ -292,7 +320,7 @@ func (s *Stocks) insertInstrumentsAndListings(
 						Message:    getInvalidStockMsg(err),
 					})
 					if e != nil {
-						return nil, fmt.Errorf("%s.%s: new_instrument:new_import_row_error, offset: %d: %w: %w", logPrefix, resolveStocksLogPrefix, offset, apperr.ErrPermanent, err)
+						return nil, fmt.Errorf("%s.%s: new_instrument:new_import_row_error, offset: %d: %w: %w", logPrefix, insertInstrumentsAndListingsLogPrefix, offset, apperr.ErrPermanent, err)
 					}
 					imp.RowsFailed++
 					rowErrs = append(rowErrs, rowErr)
@@ -303,11 +331,18 @@ func (s *Stocks) insertInstrumentsAndListings(
 		}
 
 		// insert instruments
-		insts, err := s.repos.Instruments.InsertManyStocks(ctx, missingInsts, assetTypesMap)
-		if err != nil {
-			// duplicate error handling not needed for insert many functions
-			// as the function will use ON DUPLICATE KEY UPDATE.
-			return nil, fmt.Errorf("%s.%s: insert many instruments, offset: %d: %w", logPrefix, resolveStocksLogPrefix, offset, err)
+		var insts []*domain.Instrument
+		if err := s.tx.WithinTx(ctx, func(ctx context.Context, r *TxRepos) error {
+			var err error
+			insts, err = r.Instruments.InsertManyStocks(ctx, missingInsts, assetTypesMap)
+			if err != nil {
+				// duplicate error handling not needed for insert many functions
+				// as the function will use ON DUPLICATE KEY UPDATE.
+				return fmt.Errorf("%s.%s: insert many instruments, offset: %d: %w", logPrefix, insertInstrumentsAndListingsWithinTxLogPrefix, offset, err)
+			}
+			return nil
+		}, fmt.Sprintf("insert_many_stocks_%s", imp.ID.String())); err != nil {
+			return nil, err
 		}
 
 		// collect instrument listings from stock txns, and then insert each
@@ -322,15 +357,25 @@ func (s *Stocks) insertInstrumentsAndListings(
 			rowErrs = append(rowErrs, impRowErrs...)
 
 			for _, listing := range latest {
-				if err := s.repos.Instruments.InsertListing(ctx, listing, inst, at); err != nil {
-					if e := handleDuplicateError(
-						imp,
-						resolveStocksLogPrefix,
-						fmt.Sprintf("insert_listing:new_instrument: %d", offset),
-						err,
-					); e != nil {
-						return nil, e
+				var updatedListing *domain.InstrumentListing
+				if err := s.tx.WithinTx(ctx, func(ctx context.Context, r *TxRepos) error {
+					updatedListing, err = r.Instruments.InsertListing(ctx, listing, inst, at)
+					if err != nil {
+						if e := handleDuplicateError(
+							imp,
+							insertInstrumentsAndListingsWithinTxLogPrefix,
+							fmt.Sprintf("insert_listing:new_instrument: %d", offset),
+							err,
+						); e != nil {
+							return e
+						}
 					}
+					return nil
+				}, fmt.Sprintf("insert_listing_%s", inst.ISIN)); err != nil {
+					return nil, err
+				}
+				if updatedListing != nil && listing != nil {
+					*listing = *updatedListing
 				}
 			}
 		}
@@ -369,7 +414,7 @@ func (s *Stocks) latestListings(
 				Message:    getInvalidListingMsg(err),
 			})
 			if e != nil {
-				return nil, nil, fmt.Errorf("%s.%s: new_listing:new_import_row_error, offset: %d: %w: %w", logPrefix, resolveStocksLogPrefix, offset, apperr.ErrPermanent, e)
+				return nil, nil, fmt.Errorf("%s.%s: new_listing:new_import_row_error, offset: %d: %w: %w", logPrefix, latestListingsLogPrefix, offset, apperr.ErrPermanent, e)
 			}
 			imp.RowsFailed++
 			failed[t] = true

@@ -108,7 +108,8 @@ func (p *txnsPlanner) Implement(ctx context.Context, r *domain.PlanRepos) error 
 			continue
 		}
 
-		if err := r.StockTrades.InsertManyWithStockTradeDetails(ctx, toInsert); err != nil {
+		// Planner.Implement is only called in a txn. No need of a separate txn here.
+		if _, err = r.StockTrades.InsertManyWithStockTradeDetails(ctx, toInsert); err != nil {
 			return fmt.Errorf("%s.%s: insert many with stock trade details, offset: %d: %w", txnsPlannerLogPrefix, implementLogPrefix, offset, err)
 		}
 

@@ -21,9 +21,6 @@ const (
 	getByEmailLogPrefix = "GetByEmail"
 	updateLogPrefix     = "Update"
 	lockUserLogPrefix   = "LockUser"
-
-	execContextLogPrefix  = "ExecContext"
-	queryContextLogPrefix = "QueryContext"
 )
 
 var userUniqueKeys = map[string]dberr.UniqueKeyField{
@@ -32,62 +29,74 @@ var userUniqueKeys = map[string]dberr.UniqueKeyField{
 }
 
 type User struct {
-	db  db.DBTX
-	now db.Clock
+	db db.DBTX
 }
 
-func New(db db.DBTX, now db.Clock) *User {
+func New(db db.DBTX) *User {
 	return &User{
-		db:  db,
-		now: now,
+		db: db,
 	}
 }
 
 // WithTx returns a copy of the repo that runs its queries in tx.
 func (r *User) WithTx(tx db.DBTX) *User {
 	return &User{
-		db:  tx,
-		now: r.now,
+		db: tx,
 	}
 }
 
-func (r *User) Create(ctx context.Context, u *domain.User) error {
+// Should be called inside a txn
+func (r *User) Create(ctx context.Context, u *domain.User) (*domain.User, error) {
 	if err := u.Validate(); err != nil {
-		return fmt.Errorf("%s.%s: %w", logPrefix, createLogPrefix, err)
+		return nil, fmt.Errorf("%s.%s: validate: %w", logPrefix, createLogPrefix, err)
 	}
 
-	now := r.now()
 	row := toUserModel(u)
-	row.Version, row.CreatedAt, row.UpdatedAt = 1, now, now
-
-	q := table.Users.INSERT(table.Users.AllColumns).MODEL(row)
-	repository.LogQuery(ctx, fmt.Sprintf("%s.%s", logPrefix, createLogPrefix), q)
+	q := table.Users.INSERT(
+		table.Users.AllColumns.Except(
+			table.Users.Version,
+			table.Users.CreatedAt,
+			table.Users.UpdatedAt,
+		),
+	).MODEL(row)
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:insert", logPrefix, createLogPrefix), q)
 
 	if _, err := q.ExecContext(ctx, r.db); err != nil {
-		return fmt.Errorf("%s.%s: %s: %w", logPrefix, createLogPrefix, execContextLogPrefix, dberr.MapWriteError(err, userUniqueKeys))
+		return nil, fmt.Errorf("%s.%s: insert: %w", logPrefix, createLogPrefix, dberr.MapWriteError(err, userUniqueKeys))
 	}
 
-	u.Version, u.CreatedAt, u.UpdatedAt = 1, now, now
-	return nil
+	q2 := table.Users.SELECT(
+		table.Users.AllColumns,
+	).FROM(table.Users).WHERE(
+		table.Users.ID.EQ(mysqldialect.Blob(row.ID.Binary())),
+	)
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:reload", logPrefix, createLogPrefix), q2)
+
+	var reloaded model.Users
+	if err := q2.QueryContext(ctx, r.db, &reloaded); err != nil {
+		return nil, fmt.Errorf("%s.%s: reload: %w", logPrefix, createLogPrefix, dberr.MapError(err))
+	}
+
+	return toUserDomain(&reloaded), nil
 }
 
 func (r *User) GetByID(ctx context.Context, userID domain.ID) (*domain.User, error) {
 	if userID.IsZero() {
-		var errs apperr.ValidationError
-		errs.Add("userId", domain.ErrUserIDRequired)
-		return nil, fmt.Errorf("%s.%s: %w", logPrefix, getByIDLogPrefix, errs.Err())
+		var ve apperr.ValidationError
+		ve.Add("userId", domain.ErrUserIDRequired)
+		return nil, fmt.Errorf("%s.%s: validate: %w", logPrefix, getByIDLogPrefix, ve)
 	}
 
 	q := table.Users.
 		SELECT(table.Users.AllColumns).
 		FROM(table.Users).
 		WHERE(table.Users.ID.EQ(mysqldialect.Blob(userID.Binary())))
-	repository.LogQuery(ctx, fmt.Sprintf("%s.%s", logPrefix, getByIDLogPrefix), q)
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:query", logPrefix, getByIDLogPrefix), q)
 
 	var out model.Users
 	err := q.QueryContext(ctx, r.db, &out)
 	if err != nil {
-		return nil, fmt.Errorf("%s.%s: %s: %w", logPrefix, getByIDLogPrefix, queryContextLogPrefix, dberr.MapError(err))
+		return nil, fmt.Errorf("%s.%s: query: %w", logPrefix, getByIDLogPrefix, dberr.MapError(err))
 	}
 
 	return toUserDomain(&out), nil
@@ -95,21 +104,21 @@ func (r *User) GetByID(ctx context.Context, userID domain.ID) (*domain.User, err
 
 func (r *User) GetByEmail(ctx context.Context, userEmail string) (*domain.User, error) {
 	if err := domain.ValidateEmail(userEmail); err != nil {
-		var errs apperr.ValidationError
-		errs.Add("userEmail", err)
-		return nil, fmt.Errorf("%s.%s: %w", logPrefix, getByEmailLogPrefix, errs.Err())
+		var ve apperr.ValidationError
+		ve.Add("userEmail", err)
+		return nil, fmt.Errorf("%s.%s: validate: %w", logPrefix, getByEmailLogPrefix, ve)
 	}
 
 	q := table.Users.
 		SELECT(table.Users.AllColumns).
 		FROM(table.Users).
 		WHERE(table.Users.Email.EQ(mysqldialect.String(domain.NormalizeEmail(userEmail))))
-	repository.LogQuery(ctx, fmt.Sprintf("%s.%s", logPrefix, getByEmailLogPrefix), q)
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:query", logPrefix, getByEmailLogPrefix), q)
 
 	var out model.Users
 	err := q.QueryContext(ctx, r.db, &out)
 	if err != nil {
-		return nil, fmt.Errorf("%s.%s: %s: %w", logPrefix, getByEmailLogPrefix, queryContextLogPrefix, dberr.MapError(err))
+		return nil, fmt.Errorf("%s.%s: query: %w", logPrefix, getByEmailLogPrefix, dberr.MapError(err))
 	}
 
 	return toUserDomain(&out), nil
@@ -117,65 +126,62 @@ func (r *User) GetByEmail(ctx context.Context, userEmail string) (*domain.User, 
 
 // Update saves name, email and PAN if nobody changed the row since u was read.
 // It returns ErrConflict if the version moved on, ErrNotFound if the row is gone.
-func (r *User) Update(ctx context.Context, u *domain.User) error {
+// Should be called inside a txn
+func (r *User) Update(ctx context.Context, u *domain.User) (*domain.User, error) {
 	if err := u.Validate(); err != nil {
-		return fmt.Errorf("%s.%s: %w", logPrefix, updateLogPrefix, err)
+		return nil, fmt.Errorf("%s.%s: validate: %w", logPrefix, updateLogPrefix, err)
 	}
 
 	row := toUserModel(u)
-	now := r.now()
-	row.UpdatedAt = now
 	row.Version = u.Version + 1
 	q := table.Users.
 		UPDATE(
-			table.Users.Name,
-			table.Users.Email,
-			table.Users.Pan,
-			table.Users.Version,
-			table.Users.UpdatedAt,
-		).
+			table.Users.AllColumns.Except(
+				table.Users.UpdatedAt,
+				table.Users.CreatedAt,
+			)).
 		MODEL(row).
-		WHERE(
-			table.Users.ID.EQ(mysqldialect.Blob(row.ID.Binary())).
-				AND(table.Users.Version.EQ(mysqldialect.Uint32(u.Version))),
-		)
-	repository.LogQuery(ctx, fmt.Sprintf("%s.%s", logPrefix, updateLogPrefix), q)
+		WHERE(mysqldialect.AND(
+			table.Users.ID.EQ(mysqldialect.Blob(row.ID.Binary())),
+			table.Users.Version.EQ(mysqldialect.Uint32(u.Version)),
+		))
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:update", logPrefix, updateLogPrefix), q)
 
 	res, err := q.ExecContext(ctx, r.db)
 	if err != nil {
-		return fmt.Errorf("%s.%s: %s: %w", logPrefix, updateLogPrefix, execContextLogPrefix, dberr.MapWriteError(err, userUniqueKeys))
+		return nil, fmt.Errorf("%s.%s: update: %w", logPrefix, updateLogPrefix, dberr.MapWriteError(err, userUniqueKeys))
 	}
 
 	n, err := res.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("%s.%s: RowsAffected: %w", logPrefix, updateLogPrefix, dberr.MapError(err))
+		return nil, fmt.Errorf("%s.%s: update:rows_affected: %w", logPrefix, updateLogPrefix, dberr.MapError(err))
 	}
+
+	var cur model.Users
+	q2 := table.Users.
+		SELECT(table.Users.AllColumns).
+		FROM(table.Users).
+		WHERE(table.Users.ID.EQ(mysqldialect.Blob(row.ID.Binary())))
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:reload", logPrefix, updateLogPrefix), q2)
+
+	if err := q2.QueryContext(ctx, r.db, &cur); err != nil {
+		return nil, fmt.Errorf("%s.%s: reload: %w", logPrefix, updateLogPrefix, dberr.MapError(err)) // ErrNotFound if gone
+	}
+
 	if n == 0 {
-		// Either the row is gone or its version moved on; tell the two apart.
-		var cur model.Users
-		q := table.Users.
-			SELECT(table.Users.Version).
-			FROM(table.Users).
-			WHERE(table.Users.ID.EQ(mysqldialect.Blob(row.ID.Binary())))
-		repository.LogQuery(ctx, fmt.Sprintf("%s.%s", logPrefix, updateLogPrefix), q)
-
-		if err := q.QueryContext(ctx, r.db, &cur); err != nil {
-			return fmt.Errorf("%s.%s: %s: %w", logPrefix, updateLogPrefix, queryContextLogPrefix, dberr.MapError(err)) // ErrNotFound if gone
-		}
-		return fmt.Errorf("%s.%s: %w", logPrefix, updateLogPrefix, apperr.ErrConflict)
+		// Version moved on.
+		return nil, fmt.Errorf("%s.%s: %w", logPrefix, updateLogPrefix, apperr.ErrConflict)
 	}
 
-	u.Version++
-	u.UpdatedAt = now
-	return nil
+	return toUserDomain(&cur), nil
 }
 
 // Must be called inside transaction
 func (r *User) LockUser(ctx context.Context, id domain.ID) error {
 	if id.IsZero() {
-		var errs apperr.ValidationError
-		errs.Add("id", domain.ErrUserIDRequired)
-		return fmt.Errorf("%s.%s: %w", logPrefix, lockUserLogPrefix, errs.Err())
+		var ve apperr.ValidationError
+		ve.Add("id", domain.ErrUserIDRequired)
+		return fmt.Errorf("%s.%s: validate: %w", logPrefix, lockUserLogPrefix, ve)
 	}
 
 	q := table.Users.
@@ -183,11 +189,11 @@ func (r *User) LockUser(ctx context.Context, id domain.ID) error {
 		FROM(table.Users).
 		WHERE(table.Users.ID.EQ(mysqldialect.Blob(id.Binary()))).
 		FOR(mysqldialect.UPDATE())
-	repository.LogQuery(ctx, fmt.Sprintf("%s.%s", logPrefix, lockUserLogPrefix), q)
+	repository.LogQuery(ctx, fmt.Sprintf("%s.%s:query", logPrefix, lockUserLogPrefix), q)
 
 	var locked model.Users
 	if err := q.QueryContext(ctx, r.db, &locked); err != nil {
-		return fmt.Errorf("%s.%s:%s: %w", logPrefix, lockUserLogPrefix, queryContextLogPrefix, dberr.MapError(err))
+		return fmt.Errorf("%s.%s: query: %w", logPrefix, lockUserLogPrefix, dberr.MapError(err))
 	}
 
 	return nil
