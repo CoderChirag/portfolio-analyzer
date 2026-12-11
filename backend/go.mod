@@ -10,11 +10,11 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/jmoiron/sqlx v1.4.0
 	github.com/shopspring/decimal v1.4.0
+	github.com/thedatashed/xlsxreader v1.2.8
 	golang.org/x/text v0.43.0
 )
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/lib/pq v1.12.3 // indirect
-	github.com/thedatashed/xlsxreader v1.2.8 // indirect
 )
