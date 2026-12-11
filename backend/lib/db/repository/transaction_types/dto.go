@@ -6,6 +6,10 @@ import (
 )
 
 func ToTransactionTypeDomain(m *model.TransactionTypes) *domain.TransactionType {
+	if m == nil {
+		return nil
+	}
+
 	return &domain.TransactionType{
 		ID:        m.ID,
 		Code:      m.Code,

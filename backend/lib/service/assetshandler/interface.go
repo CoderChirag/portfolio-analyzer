@@ -12,9 +12,9 @@ type Instrument interface {
 
 type ImportRepo interface {
 	Create(ctx context.Context, imp *domain.ImportWithFile) error
-	GetStatus(ctx context.Context, p *domain.IDAndUserID) (*domain.ImportIDUserAndStatus, error)
+	GetStatus(ctx context.Context, p *domain.IDAndUserID) (*domain.ImportWithRowErrors, error)
 	GetByIDAndUser(ctx context.Context, p *domain.IDAndUserID, f *domain.ImportStatusFilter) (*domain.Import, error)
-	GetByUserAndFileSHA256(ctx context.Context, userID domain.ID, fileSHA256 []byte) (*domain.ImportIDUserAndStatus, error)
+	GetByUserAndFileSHA256(ctx context.Context, userID domain.ID, fileSHA256 []byte) (*domain.Import, error)
 	GetWithFile(ctx context.Context, p *domain.IDAndUserID) (*domain.ImportWithFile, error)
 	// Always marks processing to only queued / processing imports
 	MarkProcessing(ctx context.Context, imp *domain.Import) error
@@ -29,7 +29,7 @@ type ImportRepo interface {
 
 type JobRepo interface {
 	Create(ctx context.Context, job *domain.Job) error
-	GetStatus(ctx context.Context, p *domain.IDAndUserID) (*domain.JobIDUserAndStatus, error)
+	GetByImportAndUser(ctx context.Context, p *domain.IDAndUserID) (*domain.Job, error)
 	Complete(ctx context.Context, job *domain.Job) error
 	Fail(ctx context.Context, j *domain.Job, cause string) error
 	FailReaped(ctx context.Context, j *domain.Job, cause string) error

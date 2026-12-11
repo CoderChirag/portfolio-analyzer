@@ -6,6 +6,10 @@ import (
 )
 
 func toImportModel(d *domain.Import) *model.Imports {
+	if d == nil {
+		return nil
+	}
+
 	imp := &model.Imports{
 		ID:           d.ID,
 		UserID:       d.UserID,
@@ -42,6 +46,10 @@ func toImportModel(d *domain.Import) *model.Imports {
 }
 
 func toImportDomain(m *model.Imports) *domain.Import {
+	if m == nil {
+		return nil
+	}
+
 	d := &domain.Import{
 		ID:            m.ID,
 		UserID:        m.UserID,
@@ -77,6 +85,10 @@ func toImportDomain(m *model.Imports) *domain.Import {
 }
 
 func toImportFileModel(d *domain.ImportFile) *model.ImportFiles {
+	if d == nil {
+		return nil
+	}
+
 	return &model.ImportFiles{
 		ImportID:    d.ImportID,
 		ContentType: d.ContentType,
@@ -86,6 +98,10 @@ func toImportFileModel(d *domain.ImportFile) *model.ImportFiles {
 }
 
 func toImportFileDomain(m *model.ImportFiles) *domain.ImportFile {
+	if m == nil {
+		return nil
+	}
+
 	return &domain.ImportFile{
 		ImportID:    m.ImportID,
 		ContentType: m.ContentType,
@@ -95,6 +111,10 @@ func toImportFileDomain(m *model.ImportFiles) *domain.ImportFile {
 }
 
 func toImportRowErrorsModel(d *domain.ImportRowError) *model.ImportRowErrors {
+	if d == nil {
+		return nil
+	}
+
 	m := &model.ImportRowErrors{
 		ID:         d.ID,
 		ImportID:   d.ImportID,
@@ -113,10 +133,25 @@ func toImportRowErrorsModel(d *domain.ImportRowError) *model.ImportRowErrors {
 	return m
 }
 
-func toIDUserAndStatusDomain(m *model.Imports) *domain.ImportIDUserAndStatus {
-	return &domain.ImportIDUserAndStatus{
-		ID:     m.ID,
-		UserID: m.UserID,
-		Status: m.Status,
+func toImportRowErrorsDomain(m *model.ImportRowErrors) *domain.ImportRowError {
+	if m == nil {
+		return nil
 	}
+
+	d := &domain.ImportRowError{
+		ID:         m.ID,
+		ImportID:   m.ImportID,
+		LineNumber: m.LineNumber,
+
+		Code:      m.Code,
+		Message:   m.Message,
+		RawRow:    m.RawRow,
+		CreatedAt: m.CreatedAt,
+	}
+
+	if m.Field != nil {
+		d.Field = *m.Field
+	}
+
+	return d
 }

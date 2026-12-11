@@ -6,6 +6,10 @@ import (
 )
 
 func toUserModel(d *domain.User) *model.Users {
+	if d == nil {
+		return nil
+	}
+
 	u := &model.Users{
 		ID:        d.ID,
 		Name:      d.Name,
@@ -23,6 +27,10 @@ func toUserModel(d *domain.User) *model.Users {
 }
 
 func toUserDomain(m *model.Users) *domain.User {
+	if m == nil {
+		return nil
+	}
+
 	u := &domain.User{
 		ID:        m.ID,
 		Name:      m.Name,

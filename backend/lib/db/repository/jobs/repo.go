@@ -124,22 +124,19 @@ func (r *Job) Create(ctx context.Context, job *domain.Job) error {
 	return nil
 }
 
-func (r *Job) GetStatus(ctx context.Context, p *domain.IDAndUserID) (*domain.JobIDUserAndStatus, error) {
+func (r *Job) GetByImportAndUser(ctx context.Context, p *domain.IDAndUserID) (*domain.Job, error) {
 	if err := p.Validate(); err != nil {
 		return nil, fmt.Errorf("%s.%s: %w", logPrefix, getStatusLogPrefix, err)
 	}
 
-	q := table.Jobs.
-		SELECT(
-			table.Jobs.ID,
-			table.Jobs.UserID,
-			table.Jobs.Status,
-		).
-		FROM(table.Jobs).
-		WHERE(mysqldialect.AND(
-			table.Jobs.ID.EQ(mysqldialect.Blob(p.ID.Binary())),
-			table.Jobs.UserID.EQ(mysqldialect.Blob(p.UserID.Binary())),
-		))
+	q := table.Jobs.SELECT(
+		table.Jobs.AllColumns,
+	).FROM(table.Jobs).WHERE(mysqldialect.AND(
+		table.Jobs.UserID.EQ(mysqldialect.Blob(p.UserID.Binary())),
+		table.Jobs.DedupeKey.EQ(mysqldialect.String(
+			domain.GetJobDedupeKey(domain.JobImportProcess, p.ID.String()),
+		)),
+	))
 	repository.LogQuery(ctx, fmt.Sprintf("%s.%s", logPrefix, getStatusLogPrefix), q)
 
 	var out model.Jobs
@@ -148,7 +145,7 @@ func (r *Job) GetStatus(ctx context.Context, p *domain.IDAndUserID) (*domain.Job
 		return nil, fmt.Errorf("%s.%s: %s: %w", logPrefix, getStatusLogPrefix, queryContextLogPrefix, dberr.MapError(err))
 	}
 
-	return toIDUserAndStatusDomain(&out), nil
+	return toJobDomain(&out), nil
 }
 
 func (r *Job) ownedBy(j *domain.Job) mysqldialect.BoolExpression {

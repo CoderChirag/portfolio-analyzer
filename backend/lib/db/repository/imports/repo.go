@@ -88,31 +88,45 @@ func (r *Import) Create(ctx context.Context, imp *domain.ImportWithFile) error {
 	return nil
 }
 
-func (r *Import) GetStatus(ctx context.Context, p *domain.IDAndUserID) (*domain.ImportIDUserAndStatus, error) {
+func (r *Import) GetStatus(ctx context.Context, p *domain.IDAndUserID) (*domain.ImportWithRowErrors, error) {
 	if err := p.Validate(); err != nil {
 		return nil, fmt.Errorf("%s.%s: %w", logPrefix, getStatusLogPrefix, err)
 	}
 
 	q := table.Imports.
 		SELECT(
-			table.Imports.ID,
-			table.Imports.UserID,
-			table.Imports.Status,
+			table.Imports.AllColumns,
+			table.ImportRowErrors.AllColumns,
 		).
-		FROM(table.Imports).
+		FROM(table.Imports.LEFT_JOIN(
+			table.ImportRowErrors,
+			table.Imports.ID.EQ(table.ImportRowErrors.ImportID),
+		)).
 		WHERE(mysqldialect.AND(
 			table.Imports.ID.EQ(mysqldialect.Blob(p.ID.Binary())),
 			table.Imports.UserID.EQ(mysqldialect.Blob(p.UserID.Binary())),
 		))
 	repository.LogQuery(ctx, fmt.Sprintf("%s.%s", logPrefix, getStatusLogPrefix), q)
 
-	var out model.Imports
-	err := q.QueryContext(ctx, r.db, &out)
+	var row struct {
+		*model.Imports
+		RowErrors []*model.ImportRowErrors
+	}
+	err := q.QueryContext(ctx, r.db, &row)
 	if err != nil {
 		return nil, fmt.Errorf("%s.%s: %s: %w", logPrefix, getStatusLogPrefix, queryContextLogPrefix, dberr.MapError(err))
 	}
 
-	return toIDUserAndStatusDomain(&out), nil
+	out := &domain.ImportWithRowErrors{
+		Import:    toImportDomain(row.Imports),
+		RowErrors: make([]*domain.ImportRowError, len(row.RowErrors)),
+	}
+
+	for i, re := range row.RowErrors {
+		out.RowErrors[i] = toImportRowErrorsDomain(re)
+	}
+
+	return out, nil
 }
 
 func (r *Import) GetByIDAndUser(ctx context.Context, p *domain.IDAndUserID, f *domain.ImportStatusFilter) (*domain.Import, error) {
@@ -147,24 +161,19 @@ func (r *Import) GetByIDAndUser(ctx context.Context, p *domain.IDAndUserID, f *d
 	return toImportDomain(&row), nil
 }
 
-func (r *Import) GetByUserAndFileSHA256(ctx context.Context, userID domain.ID, fileSHA256 []byte) (*domain.ImportIDUserAndStatus, error) {
+func (r *Import) GetByUserAndFileSHA256(ctx context.Context, userID domain.ID, fileSHA256 []byte) (*domain.Import, error) {
 	if userID.IsZero() {
 		var errs apperr.ValidationError
 		errs.Add("userId", domain.ErrUserIDRequired)
 		return nil, fmt.Errorf("%s.%s: %w", logPrefix, getByUserAndFileSHA256LogPrefix, errs.Err())
 	}
 
-	q := table.Imports.
-		SELECT(
-			table.Imports.ID,
-			table.Imports.UserID,
-			table.Imports.Status,
-		).
-		FROM(table.Imports).
-		WHERE(mysqldialect.AND(
-			table.Imports.UserID.EQ(mysqldialect.Blob(userID.Binary())),
-			table.Imports.FileSha256.EQ(mysqldialect.Blob(fileSHA256)),
-		)).
+	q := table.Imports.SELECT(
+		table.Imports.AllColumns,
+	).FROM(table.Imports).WHERE(mysqldialect.AND(
+		table.Imports.UserID.EQ(mysqldialect.Blob(userID.Binary())),
+		table.Imports.FileSha256.EQ(mysqldialect.Blob(fileSHA256)),
+	)).
 		ORDER_BY(table.Imports.ID)
 	repository.LogQuery(ctx, fmt.Sprintf("%s.%s", logPrefix, getByUserAndFileSHA256LogPrefix), q)
 
@@ -173,7 +182,7 @@ func (r *Import) GetByUserAndFileSHA256(ctx context.Context, userID domain.ID, f
 		return nil, fmt.Errorf("%s.%s: %w", logPrefix, getByUserAndFileSHA256LogPrefix, dberr.MapError(err))
 	}
 
-	return toIDUserAndStatusDomain(&row), nil
+	return toImportDomain(&row), nil
 }
 
 func (r *Import) GetWithFile(ctx context.Context, p *domain.IDAndUserID) (*domain.ImportWithFile, error) {

@@ -6,6 +6,10 @@ import (
 )
 
 func ToAssetTypeDomain(m *model.AssetTypes) *domain.AssetType {
+	if m == nil {
+		return nil
+	}
+
 	return &domain.AssetType{
 		ID:        m.ID,
 		Code:      m.Code,

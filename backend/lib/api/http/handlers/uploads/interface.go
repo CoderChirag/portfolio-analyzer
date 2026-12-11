@@ -6,6 +6,6 @@ import (
 )
 
 type AssetsHandlerService interface {
-	Import(ctx context.Context, p *domain.ImportParams, contentType domain.ContentType) (*domain.ImportJobStatus, error)
-	GetImportStatus(ctx context.Context, p *domain.GetImportStatusParams) (*domain.ImportJobStatus, error)
+	Import(ctx context.Context, p *domain.ImportParams, contentType domain.ContentType) (*domain.ImportJob, error)
+	GetImportStatus(ctx context.Context, p *domain.GetImportStatusParams) (*domain.ImportJob, error)
 }

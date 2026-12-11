@@ -6,6 +6,10 @@ import (
 )
 
 func toJobModel(d *domain.Job) *model.Jobs {
+	if d == nil {
+		return nil
+	}
+
 	job := &model.Jobs{
 		ID:      d.ID,
 		JobType: d.Type,
@@ -40,21 +44,11 @@ func toJobModel(d *domain.Job) *model.Jobs {
 	return job
 }
 
-func toIDUserAndStatusDomain(m *model.Jobs) *domain.JobIDUserAndStatus {
-	d := &domain.JobIDUserAndStatus{
-		ID: m.ID,
-
-		Status: m.Status,
-	}
-
-	if m.UserID != nil {
-		d.UserID = *m.UserID
-	}
-
-	return d
-}
-
 func toJobDomain(m *model.Jobs) *domain.Job {
+	if m == nil {
+		return nil
+	}
+
 	job := &domain.Job{
 		ID:      m.ID,
 		Type:    m.JobType,

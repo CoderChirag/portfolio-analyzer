@@ -63,6 +63,10 @@ func (s JobStatus) IsValid() bool {
 	return false
 }
 
+func (s JobStatus) String() string {
+	return string(s)
+}
+
 // IsTerminal reports whether the job will never run again. The repository clears
 // dedupe_key on these, so the same work can be queued again later.
 func (s JobStatus) IsTerminal() bool {
@@ -208,6 +212,11 @@ func JobErrorText(err error) string {
 	return utils.TruncateRunes(err.Error(), jobLastErrorMaxLen)
 }
 
+type ImportJob struct {
+	*Job
+	Import *ImportWithRowErrors
+}
+
 // ImportJobPayload is the payload of an import.process job.
 type ImportJobPayload struct {
 	RequestID string `json:"requestId,omitempty"`
@@ -215,28 +224,42 @@ type ImportJobPayload struct {
 }
 
 // NewImportJob queues processing of imp. The dedupe key allows one active job per import.
-func NewImportJob(imp *Import, requestID string) (*Job, error) {
+func NewImportJob(imp *Import, requestID string) (*ImportJob, error) {
 	if imp == nil {
 		var errs apperr.ValidationError
 		errs.Add("import", ErrJobImportRequired)
 		return nil, errs.Err()
 	}
+	if err := imp.Validate(); err != nil {
+		return nil, err
+	}
+
 	userID := imp.UserID
-	return NewJob(&JobParams{
-		Type: JobImportProcess,
+	out := &ImportJob{
+		Import: &ImportWithRowErrors{
+			Import: imp,
+		},
+	}
+	t := JobImportProcess
+	j, err := NewJob(&JobParams{
+		Type: t,
 		Payload: ImportJobPayload{
 			RequestID: requestID,
 			ImportID:  imp.ID,
 		},
-		DedupeKey: string(JobImportProcess) + ":" + imp.ID.String(),
+		DedupeKey: GetJobDedupeKey(t, imp.ID.String()),
 		UserID:    userID,
 	})
+	if err != nil {
+		return nil, err
+	}
+
+	out.Job = j
+	return out, nil
 }
 
-type JobIDUserAndStatus struct {
-	UserID ID
-	ID     ID
-	Status JobStatus
+func GetJobDedupeKey(t JobType, id string) string {
+	return string(t) + ":" + id
 }
 
 type JobClaim struct {

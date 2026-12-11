@@ -120,6 +120,10 @@ func (s ImportStatus) Value() (driver.Value, error) {
 	return string(s), nil
 }
 
+func (s ImportStatus) String() string {
+	return string(s)
+}
+
 func (s ImportStatus) IsValid() bool {
 	switch s {
 	case ImportQueued, ImportProcessing, ImportSucceeded, ImportCompletedWithErrors, ImportFailed:
@@ -271,12 +275,6 @@ func (i *Import) Validate() error {
 	}
 
 	return errs.Err()
-}
-
-type ImportIDUserAndStatus struct {
-	UserID ID
-	ID     ID
-	Status ImportStatus
 }
 
 type ImportStatusFilter struct {

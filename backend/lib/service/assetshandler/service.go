@@ -39,7 +39,7 @@ func (s *AssetsHandler) getInstrument(a domain.AssetTypeCode) Instrument {
 	return nil
 }
 
-func (s *AssetsHandler) Import(ctx context.Context, p *domain.ImportParams, contentType domain.ContentType) (*domain.ImportJobStatus, error) {
+func (s *AssetsHandler) Import(ctx context.Context, p *domain.ImportParams, contentType domain.ContentType) (*domain.ImportJob, error) {
 	imp, err := domain.NewImport(p)
 	if err != nil {
 		return nil, fmt.Errorf("%s.%s: new import: %w", logPrefix, importLogPrefix, err)
@@ -56,7 +56,7 @@ func (s *AssetsHandler) Import(ctx context.Context, p *domain.ImportParams, cont
 		return nil, fmt.Errorf("%s.%s: new import_file: %w", logPrefix, importLogPrefix, err)
 	}
 
-	job, err := domain.NewImportJob(imp, p.RequestID)
+	impJob, err := domain.NewImportJob(imp, p.RequestID)
 	if err != nil {
 		// Unwapping error to make every error a 500 here
 		return nil, fmt.Errorf("%s.%s: new import_job: %s", logPrefix, importLogPrefix, err.Error())
@@ -70,7 +70,7 @@ func (s *AssetsHandler) Import(ctx context.Context, p *domain.ImportParams, cont
 			return fmt.Errorf("import create: %w", err)
 		}
 
-		if err := r.Jobs.Create(ctx, job); err != nil {
+		if err := r.Jobs.Create(ctx, impJob.Job); err != nil {
 			// Unwapping error to make every error a 500 here
 			return fmt.Errorf("job create: %s", err.Error())
 		}
@@ -90,23 +90,17 @@ func (s *AssetsHandler) Import(ctx context.Context, p *domain.ImportParams, cont
 		return nil, fmt.Errorf("%s.%s: WithinTx: %w", logPrefix, importLogPrefix, err)
 	}
 
-	return &domain.ImportJobStatus{
-		UserID:       job.UserID,
-		JobID:        job.ID,
-		ImportID:     imp.ID,
-		JobStatus:    job.Status,
-		ImportStatus: imp.Status,
-	}, nil
+	return impJob, nil
 }
 
-func (s *AssetsHandler) GetImportStatus(ctx context.Context, p *domain.GetImportStatusParams) (*domain.ImportJobStatus, error) {
-	var job *domain.JobIDUserAndStatus
-	var imp *domain.ImportIDUserAndStatus
+func (s *AssetsHandler) GetImportStatus(ctx context.Context, p *domain.GetImportStatusParams) (*domain.ImportJob, error) {
+	var job *domain.Job
+	var imp *domain.ImportWithRowErrors
 	var err error
 	if err := s.transactor.WithinTx(ctx, func(ctx context.Context, r *TxRepos) error {
-		job, err = r.Jobs.GetStatus(ctx, &domain.IDAndUserID{
+		job, err = r.Jobs.GetByImportAndUser(ctx, &domain.IDAndUserID{
 			UserID: p.UserID,
-			ID:     p.JobID,
+			ID:     p.ImportID,
 		})
 		if err != nil {
 			return fmt.Errorf("%s.%s: get job: %w", logPrefix, getImportStatusLogPrefix, err)
@@ -121,15 +115,12 @@ func (s *AssetsHandler) GetImportStatus(ctx context.Context, p *domain.GetImport
 		}
 
 		return nil
-	}, fmt.Sprintf("%s_%s_%s", "get_import_status", p.UserID, p.JobID)); err != nil {
+	}, fmt.Sprintf("%s_%s_%s", "get_import_status", p.UserID, p.ImportID)); err != nil {
 		return nil, fmt.Errorf("%s.%s: WithinTx: %w", logPrefix, getImportStatusLogPrefix, err)
 	}
 
-	return &domain.ImportJobStatus{
-		UserID:       imp.UserID,
-		JobID:        job.ID,
-		ImportID:     imp.ID,
-		JobStatus:    job.Status,
-		ImportStatus: imp.Status,
+	return &domain.ImportJob{
+		Job:    job,
+		Import: imp,
 	}, nil
 }

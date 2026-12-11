@@ -6,6 +6,10 @@ import (
 )
 
 func toInstrumentModel(d *domain.Instrument) *model.Instruments {
+	if d == nil {
+		return nil
+	}
+
 	m := &model.Instruments{
 		ID:          d.ID,
 		AssetTypeID: d.AssetTypeID,
@@ -23,6 +27,10 @@ func toInstrumentModel(d *domain.Instrument) *model.Instruments {
 }
 
 func toInstrumentDomain(m *model.Instruments) *domain.Instrument {
+	if m == nil {
+		return nil
+	}
+
 	d := &domain.Instrument{
 		ID:          m.ID,
 		AssetTypeID: m.AssetTypeID,
@@ -40,6 +48,10 @@ func toInstrumentDomain(m *model.Instruments) *domain.Instrument {
 }
 
 func toInstrumentListingModel(d *domain.InstrumentListing) *model.InstrumentListings {
+	if d == nil {
+		return nil
+	}
+
 	return &model.InstrumentListings{
 		ID:            d.ID,
 		InstrumentID:  d.InstrumentID,
@@ -52,6 +64,10 @@ func toInstrumentListingModel(d *domain.InstrumentListing) *model.InstrumentList
 }
 
 func toInstrumentListingDomain(m *model.InstrumentListings) *domain.InstrumentListing {
+	if m == nil {
+		return nil
+	}
+
 	return &domain.InstrumentListing{
 		ID:            m.ID,
 		InstrumentID:  m.InstrumentID,

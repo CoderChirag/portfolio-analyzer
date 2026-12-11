@@ -6,6 +6,10 @@ import (
 )
 
 func toStockTradeDetailsDomain(m *model.StockTradeDetails) *domain.StockTradeDetails {
+	if m == nil {
+		return nil
+	}
+
 	return &domain.StockTradeDetails{
 		TransactionID:   m.TransactionID,
 		UserID:          m.UserID,
@@ -18,6 +22,10 @@ func toStockTradeDetailsDomain(m *model.StockTradeDetails) *domain.StockTradeDet
 }
 
 func toStockTradeDetailsModel(d *domain.StockTradeDetails) *model.StockTradeDetails {
+	if d == nil {
+		return nil
+	}
+
 	return &model.StockTradeDetails{
 		TransactionID:   d.TransactionID,
 		UserID:          d.UserID,
@@ -30,6 +38,10 @@ func toStockTradeDetailsModel(d *domain.StockTradeDetails) *model.StockTradeDeta
 }
 
 func toTransactionsModel(d *domain.Transaction) *model.Transactions {
+	if d == nil {
+		return nil
+	}
+
 	m := &model.Transactions{
 		ID:                d.ID,
 		UserID:            d.UserID,
@@ -63,6 +75,10 @@ func toTransactionsModel(d *domain.Transaction) *model.Transactions {
 }
 
 func toTransactionsDomain(m *model.Transactions) *domain.Transaction {
+	if m == nil {
+		return nil
+	}
+
 	d := &domain.Transaction{
 		ID:                m.ID,
 		UserID:            m.UserID,
